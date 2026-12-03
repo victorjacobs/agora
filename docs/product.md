@@ -103,6 +103,19 @@ text-only steering through `session.steer`; keep Stop available. Do not silently
 fall back to a new prompt or retry an uncertain steer. Still handle busy
 states returned by Hermes, including work started from another client.
 
+## Experimental Agent channel
+
+An off-by-default Settings → Experimental toggle adds an Agent destination without
+changing/classifying existing classic chats. Each root ask is an independent
+ordinary Hermes chat, also present in classic history. Followups, Stop and input
+requests stay bound to that chat. Desktop side threads and mobile full-screen
+threads reuse the rich chat surface and existing sidebar. Turning it off hides
+Agent without deleting membership/history or stopping runs. Minimal durable
+principal/endpoint/profile-scoped reference/order metadata is an explicitly
+owner-approved storage exception, separate from disposable authentication data;
+no transcript duplication, read tracking, source/title hacks or For later/save
+feature. See [contracts, lifecycle and evidence](experimental-agent-view.md).
+
 ## Deferred
 
 Multiple-server/profile management, global model/provider settings, prompt editing or

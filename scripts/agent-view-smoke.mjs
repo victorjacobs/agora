@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { chromium } from 'playwright-core'
+
+const executablePath = process.env.AGORA_BROWSER_PATH
+if (!executablePath) throw new Error('Set AGORA_BROWSER_PATH to an installed Chromium.')
+const output = resolve(process.env.AGORA_EVIDENCE_DIR || `${process.env.TMPDIR}/agora-agent-evidence`)
+const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
+const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
+const errors = [], calls = [], captures = []
+const now = Date.now()
+const rows = new Map([
+  ['main', { title: 'Main', messages: [{ id: 1, role: 'user', content: 'An ordinary existing classic chat.' }], running: false }],
+  ['classic', { title: 'Release notes', messages: [{ id: 1, role: 'user', content: 'Keep the release checklist here.' }, { id: 2, role: 'assistant', content: 'The checklist is ready for review.' }], running: false }],
+  ['linux', { title: 'Linux nostalgia', messages: [{ id: 1, role: 'user', content: 'Which old Linux distros should I revisit for a bit of early-2000s nostalgia?' }, { id: 2, role: 'assistant', content: 'Three worth revisiting:\n\n1. **Slackware 10.2** — a spare KDE 3 desktop.\n2. **Ubuntu 6.06 Dapper Drake** — brown GNOME 2.\n3. **Mandrake 10.1** — KDE and a friendly control center.\n\nKeep these old releases off the network.' }], running: false }],
+  ['backup', { title: 'Backup check', messages: [{ id: 1, role: 'user', content: 'Check the backup and find out why the photos folder took so long.' }, { id: 2, role: 'assistant', content: 'Reading the backup log and comparing transfer times for the photos folder…' }], running: true }],
+  ['dinner', { title: 'Dinner ideas', messages: [{ id: 1, role: 'user', content: 'What can I make with chickpeas, spinach, and a tin of tomatoes?' }, { id: 2, role: 'assistant', content: 'A quick chickpea and spinach stew. Fry garlic and cumin, add tomatoes and chickpeas, then wilt the spinach.' }], running: false }],
+])
+let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
+let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
+const owners = new Map()
+const pending = new Map()
+const event = (id, type, payload = {}) => owners.get(id)?.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: `runtime-${id}`, seq: ++sequence, payload } }))
+const finish = (id, text) => {
+  const row = rows.get(id); row.running = false; row.messages.push({ id: row.messages.length + 1, role: 'assistant', content: text })
+  event(id, 'message.start'); event(id, 'message.delta', { text }); event(id, 'message.complete', { text })
+  event(id, 'session.status', { running: false })
+}
+let browser
+try {
+  await mkdir(output, { recursive: true }); await server.listen()
+  browser = await chromium.launch({ executablePath, headless: true })
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`
+  async function fixture(context) {
+    await context.route('**/api/**', async route => {
+      const request = route.request(), url = new URL(request.url()), path = url.pathname
+      let result
+      if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid/hermes' }
+      else if (path === '/api/status') result = { auth_required: true }
+      else if (path === '/api/auth/me') result = { user_id: 'fictional-operator', provider: 'fixture', org_id: null, display_name: 'Fictional operator' }
+      else if (path === '/api/profiles/active') result = { current: 'work' }
+      else if (path === '/api/agora/push') result = { configured: false }
+      else if (path === '/api/agora/agent') {
+        assert.equal(url.searchParams.get('profile'), 'work')
+        if (request.method() === 'POST') {
+          const { id, scope: expectedScope } = request.postDataJSON()
+          assert.equal(expectedScope, scope)
+          assert.ok(rows.has(id) && rows.get(id).messages.length, 'Only real stored chats can receive membership')
+          if (rejectMapping) return route.fulfill({ status: 503, json: { detail: 'Fictional metadata outage. The chat is safe in classic history.' } })
+          let entry = references.find(row => row.id === id)
+          if (!entry) { entry = { id, order: ++order, created: now }; references.push(entry) }
+          result = { scope, principal, profile: 'work', entry }
+        } else {
+          const before = Number(url.searchParams.get('before'))
+          const entries = references.filter(row => !before || row.order < before).slice(-40)
+          result = { scope, principal, profile: 'work', entries, hasMore: false }
+        }
+      } else if (path === '/api/sessions') result = { sessions: [...rows].filter(([, row]) => row.messages.length).map(([id, row]) => ({ id, title: row.title, profile: 'work', last_active: now / 1000 })), total: rows.size, offset: Number(url.searchParams.get('offset')), limit: 20 }
+      else if (/^\/api\/sessions\/[^/]+$/.test(path)) { const id = path.split('/')[3]; if (!rows.has(id)) return route.fulfill({ status: 404, json: {} }); result = { id, profile: 'work', title: rows.get(id).title } }
+      else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) {
+        const id = path.split('/')[3], row = rows.get(id)
+        if (!row?.messages.length) return route.fulfill({ status: 404, json: { detail: 'No stored chat' } })
+        const limit = Number(url.searchParams.get('limit')), messages = url.searchParams.get('order') === 'oldest' ? row.messages.slice(0, limit) : row.messages.slice(-limit)
+        result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit, has_more: false } }
+      } else { errors.push(`Unexpected fixture API ${path}`); return route.abort() }
+      await route.fulfill({ json: result })
+    })
+    await context.routeWebSocket('**/api/ws', ws => {
+      ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: false } } }))
+      ws.onMessage(raw => {
+        const call = JSON.parse(String(raw)); calls.push(call)
+        let result = {}
+        if (call.method === 'session.active_list') result = { sessions: [...rows].map(([id, row]) => ({ id: `runtime-${id}`, session_key: id, profile: 'work', status: row.running ? 'working' : 'idle' })) }
+        else if (call.method === 'session.create' || call.method === 'session.resume') {
+          const id = call.method === 'session.create' ? `ask-${++serial}` : call.params.session_id
+          if (!rows.has(id)) rows.set(id, { title: 'New chat', messages: [], running: false })
+          owners.set(id, ws)
+          result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
+        } else if (call.method === 'prompt.submit') {
+          const id = call.params.session_id.replace('runtime-', ''), row = rows.get(id)
+          assert.equal(call.params.profile, 'work'); assert.ok(row)
+          if (rejectPrompt) { rejectPrompt = false; ws.send(JSON.stringify({ jsonrpc: '2.0', id: call.id, error: { code: 4000, message: 'Fictional prompt rejection' } })); return }
+          if (ambiguousBeforeStore) { ambiguousBeforeStore = false; ws.close({ code: 1011, reason: 'Fictional unconfirmed submit' }); return }
+          row.messages.push({ id: row.messages.length + 1, role: 'user', content: call.params.text }); row.title = row.messages[0].content.slice(0, 40); row.running = true
+          if (ambiguous) { ambiguous = false; ws.close({ code: 1011, reason: 'Fictional lost acknowledgement' }); return }
+          result = { status: 'streaming' }
+        } else if (call.method === 'session.interrupt') { const id = call.params.session_id.replace('runtime-', ''); rows.get(id).running = false; event(id, 'session.status', { running: false }); result = { status: 'interrupted' } }
+        else if (call.method === 'session.steer') result = { status: 'queued' }
+        else if (call.method === 'approval.pending') result = { approvals: [] }
+        else if (call.method === 'request.answer') {
+          const request = pending.get(call.params.id); assert.ok(request)
+          assert.equal(ws, owners.get(request.params.session_id.replace('runtime-', '')), 'Input answer must use the exact owning controller transport')
+          pending.delete(call.params.id); result = { status: 'ok' }
+        }
+        else if (call.method === 'subagent.list') result = { subagents: [] }
+        else if (call.method === 'process.list') result = { processes: [] }
+        else if (call.method === 'model.options') result = { model: 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1'] }] }
+        else if (call.method === 'config.get') result = { value: 'high' }
+        else if (call.method === 'config.set') result = { value: call.params.value }
+        else if (call.method !== 'client.capabilities') { errors.push(`Unexpected fixture RPC ${call.method}`); return }
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: call.id, result }))
+      })
+    })
+  }
+  async function capture(page, name) {
+    await page.evaluate(() => document.fonts.ready)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, 'No page overflow')
+    const path = resolve(output, `${name}.png`); await page.screenshot({ path, animations: 'disabled' })
+    const bytes = await (await import('node:fs/promises')).readFile(path)
+    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex') })
+  }
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+  await fixture(desktop)
+  const page = await desktop.newPage(); page.on('pageerror', error => errors.push(error.message))
+  await page.goto(`${origin}/?session=classic`)
+  await page.getByText('The checklist is ready for review.', { exact: true }).waitFor()
+  await page.locator('#prompt').fill('Classic draft stays here')
+  assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 0)
+  await capture(page, 'desktop-classic-off')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  assert.equal(await page.getByLabel('Agent view', { exact: true }).isChecked(), false)
+  await page.getByLabel('Agent view', { exact: true }).check()
+  await page.locator('#agent-root').waitFor({ state: 'visible' })
+  await page.locator('.agent-question').filter({ hasText: 'Which old Linux' }).waitFor()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('#agent-reply').waitFor()
+  await page.locator('.agent-thread').getByText('Three worth revisiting:', { exact: false }).waitFor()
+  await page.locator('[data-agent-id=backup]').getByText('Running', { exact: true }).waitFor()
+  await capture(page, 'desktop-agent-split')
+  await page.locator('#agent-reply').fill('Independent Linux reply draft')
+  await page.locator('#agent-root').fill('First independent task')
+  await page.locator('.agent-channel .send').click()
+  await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 4)
+  await page.locator('#agent-root').fill('Second independent task')
+  await page.locator('.agent-channel .send').click()
+  await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 5)
+  assert.equal(await page.locator('#agent-reply').inputValue(), 'Independent Linux reply draft')
+  const launched = calls.filter(call => call.method === 'prompt.submit')
+  assert.equal(launched.length, 2); assert.notEqual(launched[0].params.session_id, launched[1].params.session_id)
+  assert.ok(calls.filter(call => call.method === 'session.create').every(call => call.params.close_on_disconnect === false && call.params.source === 'desktop' && call.params.idempotency_key))
+  const second = launched[1].params.session_id.replace('runtime-', '')
+  const inputRequest = { jsonrpc: '2.0', id: 'second-input', method: 'sudo', params: { session_id: `runtime-${second}`, command: 'sudo fixture [REDACTED]' } }
+  pending.set(inputRequest.id, inputRequest); owners.get(second).send(JSON.stringify(inputRequest))
+  await page.locator(`[data-agent-id=${second}]`).getByText('Waiting for input', { exact: true }).waitFor()
+  assert.equal(await page.locator('.agent-thread .request-card').count(), 0)
+  await page.locator(`[data-agent-id=${second}]`).getByRole('button', { name: 'Open thread', exact: true }).click()
+  const card = page.getByRole('region', { name: 'Sudo password request' })
+  await card.locator('input[type=password]').fill('  fictional Agent input  ')
+  await card.getByRole('button', { name: 'Submit', exact: true }).click()
+  await card.waitFor({ state: 'detached' })
+  assert.deepEqual(calls.filter(call => call.method === 'request.answer').at(-1).params, { id: 'second-input', profile: 'work', result: { value: '  fictional Agent input  ' } })
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  assert.equal(await page.locator('#agent-reply').inputValue(), 'Independent Linux reply draft')
+  const first = launched[0].params.session_id.replace('runtime-', '')
+  finish(first, 'The first task finished while the second kept working.')
+  await page.locator(`[data-agent-id=${first}]`).getByText('The first task finished while the second kept working.', { exact: true }).waitFor()
+  await page.locator('.agent-thread .send').click()
+  await page.waitForFunction(() => !document.querySelector('#agent-reply').value)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').at(-1).params.session_id, 'runtime-linux')
+  await page.locator('.agent-thread .stop').click()
+  assert.equal(calls.filter(call => call.method === 'session.interrupt').at(-1).params.session_id, 'runtime-linux')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByLabel('Agent view', { exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#prompt').inputValue(), 'Classic draft stays here')
+  assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 0)
+  assert.equal(rows.get(launched[1].params.session_id.replace('runtime-', '')).running, true)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByLabel('Agent view', { exact: true }).check()
+  await page.locator('#agent-root').waitFor({ state: 'visible' }); assert.equal(await page.locator('.agent-ask').count(), 5)
+  await page.reload(); await page.locator('#agent-root').waitFor({ state: 'visible' }); assert.equal(await page.locator('.agent-ask').count(), 5)
+  rejectMapping = true
+  await page.locator('#agent-root').fill('Keep the chat when metadata fails')
+  await page.locator('.agent-channel .send').click()
+  await page.getByText('Fictional metadata outage. The chat is safe in classic history.', { exact: true }).waitFor()
+  const beforeRetry = calls.filter(call => call.method === 'prompt.submit').length
+  rejectMapping = false; await page.getByRole('button', { name: 'Recover Agent reference', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 6)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, beforeRetry)
+  rejectPrompt = true
+  const rejectedDraft = '  Keep the rejected draft exactly  '
+  await page.locator('#agent-root').fill(rejectedDraft)
+  await page.locator('.agent-channel .send').click()
+  await page.getByRole('button', { name: 'Keep editing draft', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Recover Agent reference', exact: true }).count(), 0)
+  assert.equal(await page.locator('#agent-root').inputValue(), rejectedDraft)
+  assert.equal(await page.locator('.agent-ask').count(), 6)
+  const rejectedCount = calls.filter(call => call.method === 'prompt.submit').length
+  const createdBeforeEditing = calls.filter(call => call.method === 'session.create').length
+  await page.getByRole('button', { name: 'Keep editing draft', exact: true }).click()
+  await page.waitForFunction(() => !document.querySelector('#agent-root').readOnly)
+  assert.equal(await page.locator('#agent-root').inputValue(), rejectedDraft)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, rejectedCount)
+  assert.equal(calls.filter(call => call.method === 'session.create').length, createdBeforeEditing)
+  await page.locator('.agent-channel .send').click()
+  await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 7)
+  ambiguous = true
+  await page.locator('#agent-root').fill('A deliberately ambiguous submission')
+  await page.locator('.agent-channel .send').click()
+  await page.getByText('Prompt outcome is unknown. Open the chat and check before sending again.', { exact: true }).waitFor()
+  const unknownCount = calls.filter(call => call.method === 'prompt.submit').length
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unknownCount)
+  await page.getByRole('button', { name: 'Recover Agent reference', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 8)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unknownCount)
+  await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  assert.equal(new URL(page.url()).searchParams.get('session'), first)
+  assert.equal(await page.locator('.agent-thread').isVisible(), false)
+  await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Main', exact: true }).click()
+  await page.getByText('An ordinary existing classic chat.', { exact: true }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('session'), 'main')
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark', reducedMotion: 'reduce' })
+  await fixture(mobile)
+  const phone = await mobile.newPage(); phone.on('pageerror', error => errors.push(error.message))
+  await phone.goto(`${origin}/?session=classic`); await phone.locator('#prompt').waitFor()
+  await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await phone.getByRole('button', { name: 'Settings', exact: true }).click()
+  await capture(phone, 'mobile-agent-toggle-off')
+  await phone.getByLabel('Agent view', { exact: true }).check(); await phone.locator('#agent-root').waitFor({ state: 'visible' })
+  await phone.locator('.agent-feed').evaluate(element => { element.scrollTop = 0 })
+  await phone.locator('[data-agent-id=linux] .agent-preview').waitFor()
+  await capture(phone, 'mobile-agent-feed')
+  await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await capture(phone, 'mobile-agent-sidebar')
+  assert.equal(await phone.locator('.navigation-sheet [data-agent-id]').count(), 0)
+  await phone.getByRole('button', { name: 'Close navigation', exact: true }).click()
+  await phone.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await phone.locator('#agent-reply').waitFor({ state: 'visible' })
+  assert.equal(await phone.locator('#agent-root').isVisible(), false)
+  await capture(phone, 'mobile-agent-thread')
+  await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
+  await phone.getByRole('button', { name: 'Agent', exact: true }).click()
+  await phone.getByRole('button', { name: 'Close thread', exact: true }).click()
+  await phone.locator('#agent-root').waitFor({ state: 'visible' })
+  assert.equal(await phone.locator('.mobile-tabs, .more-sheet').count(), 0)
+  await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: rows.get('linux').title, exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  ambiguous = true
+  await page.locator('#agent-reply').fill('An ambiguous followup must stay quarantined')
+  await page.locator('.agent-thread .send').click()
+  await page.locator('.agent-thread').getByText('The last send may have reached Hermes.', { exact: false }).waitFor()
+  await page.locator('.app-rail').getByRole('button', { name: 'Chat', exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  await page.getByText('The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.', { exact: true }).waitFor()
+  await page.locator('#prompt').fill('Do not resend through the rail')
+  assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
+  await page.getByRole('button', { name: 'I’ve checked; keep editing', exact: true }).click()
+  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByLabel('Agent view', { exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  await page.getByText('The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.', { exact: true }).waitFor()
+  assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByLabel('Agent view', { exact: true }).check()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('.agent-thread-header').getByRole('button', { name: 'Open chat', exact: true }).click()
+  await page.locator('#prompt').waitFor({ state: 'visible' })
+  await page.locator('main > .chat-surface .transcript').getByText('An ambiguous followup must stay quarantined', { exact: true }).waitFor()
+  finish('linux', 'The ambiguous followup finished in Hermes.')
+  await page.locator('main > .chat-surface .transcript').getByText('The ambiguous followup finished in Hermes.', { exact: true }).waitFor()
+  await page.locator('#prompt').fill('Do not resend before checking')
+  assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
+  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await page.locator('#agent-reply').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#agent-reply').inputValue(), 'An ambiguous followup must stay quarantined')
+  assert.equal(await page.locator('.agent-thread .send').isDisabled(), true)
+  ambiguousBeforeStore = true
+  await page.locator('#agent-root').fill('Do not invent an ask for an empty stored session')
+  await page.locator('.agent-channel .send').click()
+  await page.getByText('Prompt outcome is unknown. Open the chat and check before sending again.', { exact: true }).waitFor()
+  const unconfirmedCount = calls.filter(call => call.method === 'prompt.submit').length
+  const confirmedEntries = references.length
+  await page.getByRole('button', { name: 'Recover Agent reference', exact: true }).click()
+  await page.getByText('No stored chat', { exact: true }).waitFor()
+  assert.equal(references.length, confirmedEntries)
+  assert.equal(await page.locator('#agent-root').inputValue(), 'Do not invent an ask for an empty stored session')
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unconfirmedCount)
+  assert.deepEqual(errors, [])
+  const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], captures, errors }
+  await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))
+} finally { await browser?.close(); await server.close() }

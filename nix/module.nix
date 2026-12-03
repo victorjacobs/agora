@@ -84,6 +84,7 @@ in
         AGORA_PORT = toString cfg.port;
         AGORA_SESSION_DB = if cfg.sessionPersistence then "/var/lib/agora/sessions.sqlite" else ":memory:";
         AGORA_SESSION_IDLE_SECONDS = toString cfg.sessionIdleSeconds;
+        AGORA_APP_DB = "/var/lib/agora/application.sqlite";
         NODE_ENV = "production";
       } // lib.optionalAttrs (cfg.publicOrigin != null) {
         AGORA_PUBLIC_ORIGIN = cfg.publicOrigin;
@@ -98,6 +99,8 @@ in
         RestartSec = "5s";
         TimeoutStopSec = "15s";
         UMask = "0077";
+        StateDirectory = "agora";
+        StateDirectoryMode = "0700";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectHome = true;
@@ -107,9 +110,6 @@ in
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
       } // lib.optionalAttrs (cfg.pushVapidFile != null) {
         LoadCredential = [ "push-vapid:${cfg.pushVapidFile}" ];
-      } // lib.optionalAttrs cfg.sessionPersistence {
-        StateDirectory = "agora";
-        StateDirectoryMode = "0700";
       };
     };
   };

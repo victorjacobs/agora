@@ -101,6 +101,11 @@ sign-in. Agora provides the chat interface.
   The operator must provision stable VAPID keys; see
   [Web Push setup, privacy and delivery limits](docs/push.md). Desktop-only reply
   notifications remain the open-and-connected fallback, without duplicate push.
+- Opt-in **Settings → Experimental → Agent view**: a channel of independent asks,
+  each backed by a real Hermes chat. Desktop side threads and mobile full-screen
+  threads use the existing rich chat controls. Classic chats remain unchanged;
+  disabling the toggle preserves history, membership and active work. Requires
+  the Node bridge and a verified stable login. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
   Mobile uses one full-height left sidebar, opened by the top-left menu in every
   workspace. New chat, chat search/history/pins and activity, Results, Memory,
@@ -170,6 +175,7 @@ Hermes's grants remain valid. Desktop packaging is not implemented yet.
 | `AGORA_PUBLIC_ORIGIN` | Optional canonical HTTPS origin, e.g. `https://agora.example.com`. Enables hosted bridge login; requires the Hermes callback allowlist change. Omit for laptop mode. |
 | `AGORA_PUSH_VAPID_FILE` | Runtime path to private stable VAPID JSON (`publicKey`, `privateKey`, `subject`). Unset disables background Web Push. See [setup](docs/push.md). |
 | `AGORA_PORT` | Port for `agora-start`; defaults to `5173`. |
+| `AGORA_APP_DB` | Durable Agent reference/order database. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Back this file up separately; do not treat it as an auth cache. |
 | `AGORA_SESSION_DB` | SQLite login-session cache path for the Node bridge (including Vite development). Defaults to `$XDG_STATE_HOME/agora/sessions.sqlite`, or `~/.local/state/agora/sessions.sqlite` if unset. Set `:memory:` to disable disk persistence. |
 | `AGORA_SESSION_IDLE_SECONDS` | Positive integer rolling idle limit; defaults to `2592000` (30 days). Authenticated HTTP activity renews the limit and cookie lifetime. |
 | `HERMES_TARGET` | Development proxy target when `HERMES_ENDPOINT` is omitted; defaults to `http://127.0.0.1:8080`. |
@@ -333,11 +339,13 @@ The module enables `services.agora.sessionPersistence` by default and uses
 `/var/lib/agora/sessions.sqlite`, managed by systemd's `StateDirectory=agora`
 with mode `0700`. `DynamicUser`, the existing sandbox, and `UMask=0077` remain
 in place. Set `services.agora.sessionPersistence = false` for `:memory:` storage
-without a managed state directory. `services.agora.sessionIdleSeconds` accepts
+while retaining a managed state directory for durable Agent metadata. `services.agora.sessionIdleSeconds` accepts
 a positive integer and defaults to `2592000` (30 days); for example,
 `services.agora.sessionIdleSeconds = 3600` sets a one-hour rolling idle limit.
-Treat the state directory as a disposable credential cache, not ordinary backup
-data.
+Treat `sessions.sqlite` as a disposable credential cache, excluded from ordinary
+backups. Selectively back up `application.sqlite`, the durable Agent reference/order
+file; never discard it during routine authentication-cache cleanup. See
+[Agent storage lifecycle](docs/experimental-agent-view.md#durable-application-metadata).
 
 Exports are `packages.<system>.default` (also named `agora`) and
 `nixosModules.default` (also named `agora`). The implementations remain in

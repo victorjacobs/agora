@@ -27,7 +27,8 @@ function sessionDatabase() {
   return join(directory, 'sessions.sqlite')
 }
 
-async function fixture(publicOrigin?: string, options: { sessionDb?: string; sessionIdleSeconds?: number } = {}) {
+async function fixture(publicOrigin?: string, options: { sessionDb?: string; sessionIdleSeconds?: number; agentDb?: string } = {}) {
+  let principal = 'alice'
   let challenge = ''
   let token = 'access-1'
   let refreshToken = 'refresh-1'
@@ -90,7 +91,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     if (url.pathname === '/api/sessions/search') return send({ results: [{ id: 'old', title: 'Older chat' }] })
     if (url.pathname === '/api/auth/me') {
       if (pauseIdentity) await pauseIdentity()
-      return send({ display_name: 'Synthetic operator' })
+      return send({ display_name: 'Synthetic operator', provider: 'oidc', user_id: principal, org_id: 'family' })
     }
     if (url.pathname === '/api/auth/ws-ticket') return send({ ticket: 'synthetic-ticket', ttl_seconds: 30 })
     if (url.pathname === '/api/sessions/test' && request.method === 'PATCH') {
@@ -158,6 +159,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     return { cookie, callback, loginCookie, completed }
   }
   return {
+    principal: (id: string) => { principal = id },
     origin, login, beginLogin, records, get bridge() { return bridge }, request, publicOrigin,
     pause: (route: 'identity' | 'refresh') => {
       let release!: () => void
@@ -182,6 +184,47 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it('rejects a stale Agent write scope before it can create membership for a replacement principal', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const scope = JSON.stringify([test.bridge.endpoint.href.replace(/\/$/, ''), JSON.stringify(['oidc', 'alice', 'family']), 'work'])
+    test.principal('bob')
+    const response = await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ id: 'test', scope }) })
+    expect(response.status).toBe(409)
+    expect((await (await test.request(path, { headers: { Cookie: cookie } })).json()).entries).toEqual([])
+  })
+  it('durably restores Agent membership after logout/new login and on a second device, but not another principal', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const path = '/api/agora/agent?profile=work'
+    expect((await test.request(path)).status).toBe(401)
+    const first = await test.login()
+    const scope = JSON.stringify([test.bridge.endpoint.href.replace(/\/$/, ''), JSON.stringify(['oidc', 'alice', 'family']), 'work'])
+    const options = { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, body: JSON.stringify({ id: 'test', scope }) }
+    expect((await test.request(path, { ...options, headers: { Cookie: first.cookie } })).status).toBe(403)
+    expect((await test.request(path, options)).status).toBe(200)
+    expect((await test.request(path, { ...options, body: JSON.stringify({ id: 'missing', scope }) })).status).toBe(404)
+    expect((await test.request(path, { ...options, body: JSON.stringify({ id: 'test', owner: 'bob' }) })).status).toBe(400)
+    const read = async (cookie: string) => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    expect((await read(first.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    const device = await test.login()
+    expect((await read(device.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    await test.request('/auth/logout', { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, redirect: 'manual' })
+    const next = await test.login()
+    expect((await read(next.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    test.restart()
+    const restarted = await test.login()
+    expect((await read(restarted.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    test.principal('bob')
+    const other = await test.login()
+    expect((await read(other.cookie)).entries).toEqual([])
+    expect((await test.request(`${path}&id=test`, { headers: { Cookie: other.cookie } })).status).toBe(200)
+    expect((await (await test.request(`${path}&id=test`, { headers: { Cookie: other.cookie } })).json()).entries).toEqual([])
+    test.principal('')
+    const unavailable = await test.request(path, { headers: { Cookie: other.cookie } })
+    expect(unavailable.status).toBe(503)
+    expect(await unavailable.json()).not.toHaveProperty('entries')
+  })
   it('reports push unconfigured only to authenticated same-origin clients', async () => {
     const test = await fixture()
     expect((await test.request('/api/agora/push')).status).toBe(401)
@@ -398,7 +441,7 @@ describe('local remote-Hermes connection', () => {
     const { cookie } = await test.login()
     expect(cookie).not.toContain('access-1')
     const identity = await fetch(`${test.origin}/api/auth/me`, { headers: { Cookie: cookie } })
-    expect(await identity.json()).toEqual({ display_name: 'Synthetic operator' })
+    expect(await identity.json()).toEqual({ display_name: 'Synthetic operator', provider: 'oidc', user_id: 'alice', org_id: 'family' })
     expect(test.records.findLast(record => record.path === '/api/auth/me')?.authorization).toBe('Bearer access-1')
     expect(test.records.findLast(record => record.path === '/api/auth/me')?.cookie).toBeUndefined()
     const config = await fetch(`${test.origin}/api/agora/connection`)

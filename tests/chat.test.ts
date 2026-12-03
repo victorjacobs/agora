@@ -48,6 +48,62 @@ function setup(selected = '') {
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 describe('chat recovery and session ownership', () => {
+  it.each(['principal', 'endpoint', 'profile'])('quarantines an isolated client before any history or resume when its verified %s changes', async changed => {
+    const { state, api, gateway } = setup()
+    let principal = 'alice', endpoint = 'https://hermes.test'
+    vi.mocked(api.request).mockImplementation(async path => {
+      if (path === '/api/agora/connection') return { mode: 'local', endpoint }
+      if (path === '/api/status') return { auth_required: true }
+      if (path === '/api/auth/me') return { provider: 'oidc', user_id: principal }
+      return {}
+    })
+    const scope = { endpoint, principal: JSON.stringify(['oidc', 'alice', '']), profile: 'work' }
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true, expectedScope: scope })
+    await isolated.start('work'); await isolated.open('a', 'work')
+    state.draft = 'Alice retained draft'
+    vi.mocked(api.history).mockClear(); vi.mocked(gateway.request).mockClear(); vi.mocked(gateway.connect).mockClear()
+    if (changed === 'principal') principal = 'bob'
+    if (changed === 'endpoint') endpoint = 'https://different.test'
+    if (changed === 'profile') await isolated.start('other')
+    else await isolated.connect()
+    expect(api.history).not.toHaveBeenCalled()
+    expect(gateway.connect).not.toHaveBeenCalled()
+    expect(gateway.request).not.toHaveBeenCalled()
+    expect(state.connection).toBe('expired')
+    expect(state.principal).not.toBe(JSON.stringify(['oidc', 'bob', '']))
+    state.draft = 'Must never send'
+    await isolated.send(); await isolated.stop(); await isolated.open('a', 'work')
+    expect(gateway.request).not.toHaveBeenCalled()
+    expect(api.history).not.toHaveBeenCalled()
+    isolated.dispose()
+  })
+  it('treats a malformed Agent submit acknowledgement as unknown and retains the draft without replay', async () => {
+    const { state, api, gateway } = setup()
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true })
+    await isolated.start('work'); await isolated.newChat()
+    const request = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation(async (method, params) => method === 'prompt.submit' ? null : request(method, params))
+    state.draft = 'Keep this uncertain root'
+    await isolated.send()
+    expect(state.submission).toBe('unknown')
+    expect(state.draft).toBe('Keep this uncertain root')
+    expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(1)
+    isolated.dispose()
+  })
+  it('isolates an Agent controller from classic last-chat storage and catalog reads', async () => {
+    const { state, api, gateway } = setup()
+    localStorage.setItem('agora.last-chat:["https://hermes.test","work","dashboard"]', JSON.stringify({ id: 'a', profile: 'work' }))
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true })
+    await isolated.start('work')
+    expect(state.selected).toBe('')
+    expect(api.sessions).not.toHaveBeenCalled()
+    await isolated.newChat()
+    state.draft = 'Independent root'
+    await isolated.send()
+    expect(state.submission).toBe('accepted')
+    expect(JSON.parse(localStorage.getItem('agora.last-chat:["https://hermes.test","work","dashboard"]')!).id).toBe('a')
+    isolated.dispose()
+  })
   it('does not guess a same-origin pin scope when bridge discovery fails transiently', async () => {
     const { chat, api, state } = setup()
     vi.mocked(api.request).mockImplementation(async path => {

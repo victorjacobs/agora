@@ -35,6 +35,9 @@ try {
     let result
     if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
     else if (path === '/api/status') result = { auth_required: false }
+    else if (path === '/api/profiles/active') result = { current: 'work' }
+    else if (path === '/api/agora/push') result = { configured: false }
+    else if (/^\/api\/sessions\/[^/]+$/.test(path)) result = { id: path.split('/')[3], profile: 'work', pinned: false }
     else if (path === '/api/sessions') result = { sessions: [{ id: 'a', title: 'Sudo fixture', profile: 'work' }, { id: 'b', title: 'Other fixture', profile: 'work' }], total: 2 }
     else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) result = { session_id: path.split('/')[3], profile: 'work', messages: [{ id: 1, role: 'user', content: 'Fictional terminal task.' }, { id: 2, role: 'assistant', content: 'Fictional existing reply.' }], pagination: { returned: 2, offset: 0, limit: 50 } }
     else throw new Error(`Unexpected fixture API: ${path}`)

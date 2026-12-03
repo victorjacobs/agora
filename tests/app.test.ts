@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, reactive } from 'vue'
 import App from '../src/App.vue'
-import { ChatClient } from '../src/hermes/chat'
+import { ChatClient, initialState } from '../src/hermes/chat'
+import { AgentChannel } from '../src/hermes/agent-channel'
 import { HermesApi } from '../src/hermes/api'
 import { Gateway } from '../src/hermes/gateway'
 import { CronApi } from '../src/hermes/cron'
@@ -34,6 +35,62 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it.each(['rail', 'toggle', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
+    const ownerState = reactive(initialState())
+    Object.assign(ownerState, { selected: 'stored', runtime: 'agent-runtime', profile: 'work', connection: 'ready' })
+    const owner = new ChatClient(ownerState)
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true
+      this.state.threads.set('stored', owner)
+    })
+    const { host, client } = mountApp()
+    const unmount = cleanup
+    cleanup = () => {
+      unmount(); owner.dispose(); window.history.replaceState(null, '', '/')
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+    await nextTick()
+    host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
+    await nextTick()
+    expect(host.querySelector('.agent-workspace')).not.toBeNull()
+    ownerState.uncertain = true
+    client.state.draft = 'Do not resend the ambiguous followup'
+    expect(client.state.uncertain).toBe(false)
+    if (route === 'rail') host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
+    else if (route === 'toggle') {
+      host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+      await nextTick()
+      host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
+    } else if (route === 'switcher') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+    else {
+      window.history.replaceState(null, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }
+    await nextTick()
+    expect(client.state.uncertain).toBe(true)
+    expect(client.canSend()).toBe(false)
+    expect(host.textContent).toContain('The last send may have reached Hermes')
+    expect(ownerState.uncertain).toBe(true)
+  })
+  it('keeps Agent off by default and exposes its opt-in only in Experimental settings', async () => {
+    const { host, client } = mountApp()
+    client.state.draft = 'Classic draft'
+    await nextTick()
+    expect(host.querySelector('[aria-label="Agent"]')).toBeNull()
+    host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+    await nextTick()
+    expect(host.querySelector('[aria-label="Agent view"]')).not.toBeNull()
+    expect((host.querySelector('[aria-label="Agent view"]') as HTMLInputElement).checked).toBe(false)
+    expect(client.state.draft).toBe('Classic draft')
+    expect(host.textContent).not.toContain('For later')
+  })
   it('resolves a selected header pin even when the selected chat is not in the loaded list', async () => {
     vi.spyOn(HermesApi.prototype, 'sessions').mockResolvedValue({ sessions: [], total: 0 })
     vi.spyOn(HermesApi.prototype, 'session').mockResolvedValue({ id: 'stored', profile: 'work', pinned: 1 })

@@ -15,8 +15,11 @@ suggestions and unresolved details. Recheck them against the target Hermes versi
   use existing contracts and show unsupported capabilities as unavailable.
 - Never read or write Hermes SQLite, session files, or other internal storage.
   Do not depend on hermes-webui or create a second agent backend, identity store,
-  or conversation database. A disposable server-side SQLite authentication-session
-  cache is the sole database exception; never use it for Hermes internals.
+  or duplicate conversation database. Server-side SQLite is permitted for the
+  disposable authentication-session cache and durable Agora-owned Agent-channel
+  bookkeeping (scoped chat references and ordering, not transcripts or execution).
+  Keep durable application metadata separate from disposable authentication data;
+  never use either store for Hermes internals.
 - Laptop and hosted bridge modes use Hermes's native PKCE broker, configured
   by HERMES_ENDPOINT. Hosted mode also sets AGORA_PUBLIC_ORIGIN and requires an
   operator-maintained Hermes HTTPS callback allowlist patch outside this project.

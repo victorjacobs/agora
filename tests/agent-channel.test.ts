@@ -1,0 +1,172 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { AgentChannel, agentChannelState } from '../src/hermes/agent-channel'
+import { ChatClient, initialState } from '../src/hermes/chat'
+import { HermesApi } from '../src/hermes/api'
+import { deferred } from './helpers/deferred'
+
+const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
+const channels: AgentChannel[] = []
+afterEach(() => { channels.splice(0).forEach(channel => channel.dispose()) })
+function fixture() {
+  const state = agentChannelState()
+  const api = new HermesApi()
+  const clients: ChatClient[] = []
+  vi.spyOn(api, 'request').mockImplementation(async (_path, options) => options?.method === 'POST' ? { scope, principal: 'alice', profile: 'work', entry: { id: JSON.parse(String(options.body)).id, order: Number(JSON.parse(String(options.body)).id.split('-').at(-1)), created: 1 } } : { scope, principal: 'alice', profile: 'work', entries: [], hasMore: false })
+  const make = () => {
+    const child = initialState(); child.connection = 'ready'; child.profile = 'work'; child.launchProfile = 'work'; child.principal = 'alice'; child.endpoint = 'https://hermes.test'
+    const client = { state: child, start: vi.fn(async () => {}), open: vi.fn(async () => {}), dispose: vi.fn(), newChat: vi.fn(async () => { child.selected = `stored-${clients.length}`; child.runtime = `runtime-${clients.length}` }), send: vi.fn(async () => { child.submission = 'accepted'; child.draft = ''; child.running = true }), onReply: () => {}, quarantineUncertain: vi.fn(() => { child.uncertain = true }), acknowledgeUncertain: vi.fn(() => { child.uncertain = false }) } as unknown as ChatClient
+    clients.push(client); return client
+  }
+  const channel = new AgentChannel(state, api, make)
+  channels.push(channel)
+  channel.scope('https://hermes.test', 'alice', 'work')
+  return { state, api, clients, channel }
+}
+it('retains root slash commands and directs them to an owning thread before creating a chat', async () => {
+  const { state, channel, clients } = fixture()
+  await channel.enable(); state.root!.state.draft = '/help'
+  await channel.launch()
+  expect(clients[0]!.newChat).not.toHaveBeenCalled()
+  expect(clients[0]!.send).not.toHaveBeenCalled()
+  expect(state.root!.state.draft).toBe('/help')
+  expect(state.error).toMatch(/thread/i)
+})
+it('refreshes an already loaded visible excerpt without replacing its root ask', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root', preview: 'Working' }]
+  vi.mocked(api.request).mockResolvedValue({ session_id: 'existing', profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Finished on another device' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.ask).toBe('Original root')
+  expect(state.entries[0]!.preview).toBe('Finished on another device')
+})
+it('coalesces overlapping enable requests into one root controller', async () => {
+  const { channel, clients } = fixture()
+  await Promise.all([channel.enable(), channel.enable()])
+  expect(clients).toHaveLength(1)
+})
+it('does not reopen a thread when an older membership lookup settles after hiding Agent', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async () => pending.promise)
+  const opening = channel.open('older')
+  channel.hide()
+  pending.resolve({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'older', order: 2, created: 1 }], hasMore: false })
+  await opening
+  expect(state.selected).toBe('')
+  expect(clients).toHaveLength(1)
+})
+it('opens a deep-linked member outside the loaded window through an owner-scoped lookup', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  vi.mocked(api.request).mockResolvedValue({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'old', order: 2, created: 1 }], hasMore: false })
+  await channel.open('old')
+  expect(api.request).toHaveBeenLastCalledWith('/api/agora/agent?profile=work&id=old')
+  expect(clients.at(-1)!.open).toHaveBeenCalledWith('old', 'work')
+  expect(state.selected).toBe('old')
+})
+it('refuses to submit through a child authenticated as another principal', async () => {
+  const { state, channel, clients } = fixture()
+  await channel.enable()
+  clients[0]!.state.principal = 'bob'
+  state.root!.state.draft = 'Must not cross owners'
+  await channel.launch()
+  expect(clients[0]!.send).not.toHaveBeenCalled()
+  expect(state.error).toMatch(/scope/i)
+})
+it('queues visible previews with at most two reads and keeps a metadata failure distinct from an empty channel', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [1, 2, 3].map(order => ({ id: `chat-${order}`, order, created: 1 }))
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async () => pending.promise)
+  const previews = state.entries.map(entry => channel.preview(entry.id))
+  expect(api.request).toHaveBeenCalledTimes(3)
+  pending.resolve({ session_id: 'any', profile: 'work', messages: [{ id: 1, role: 'user', content: 'Root ask' }], pagination: { returned: 1, offset: 0, limit: 1 } })
+  await Promise.all(previews)
+  expect(state.entries.every(entry => entry.ask === 'Root ask')).toBe(true)
+  vi.mocked(api.request).mockRejectedValue(new Error('Metadata unavailable'))
+  await channel.refresh()
+  expect(state.entries).toHaveLength(3)
+  expect(state.error).toBe('Metadata unavailable')
+})
+it('launches independent owning chats without touching another reply draft and maps only after acceptance', async () => {
+  const { state, channel, clients, api } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'First root'
+  await channel.launch()
+  expect(clients[0]!.send).toHaveBeenCalledOnce()
+  expect(api.request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'POST', body: JSON.stringify({ id: 'stored-1', scope }) }))
+  clients[0]!.state.draft = 'reply draft'
+  state.root!.state.draft = 'Second root'
+  await channel.launch()
+  expect(clients[0]!.state.draft).toBe('reply draft')
+  expect(clients[1]!.send).toHaveBeenCalledOnce()
+  expect(clients[0]!.state.runtime).not.toBe(clients[1]!.state.runtime)
+  channel.hide()
+  expect(clients[0]!.dispose).not.toHaveBeenCalled()
+})
+it('never resends an ambiguous prompt or claims a missing mapping succeeded', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  clients[0]!.send = vi.fn(async () => { clients[0]!.state.submission = 'unknown'; clients[0]!.state.uncertain = true })
+  state.root!.state.draft = 'Unknown root'
+  await channel.launch()
+  expect(api.request).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'POST' }))
+  expect(state.recovery).toBeTruthy()
+  expect(state.error).toMatch(/unknown/i)
+  await channel.launch()
+  expect(clients[0]!.send).toHaveBeenCalledOnce()
+})
+it.each(['creation', 'attachment', 'prompt'])('keeps a %s rejection unsent and never maps its empty chat during recovery', async phase => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  const root = clients[0]!
+  const draft = '  Keep my unsent ask  '
+  const image = { id: 'image', name: 'fixture.png', dataUrl: 'data:image/png;base64,ZmFrZQ==', mime: 'image/png' }
+  root.state.draft = draft; root.state.images = [image]
+  if (phase === 'creation') root.newChat = vi.fn(async () => { root.state.selected = 'empty'; root.state.error = 'Creation rejected' })
+  else root.send = vi.fn(async () => { root.state.submission = 'rejected'; root.state.error = `${phase} rejected` })
+  await channel.launch()
+  await channel.recoverMapping()
+  expect(api.request).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'POST' }))
+  expect(state.root).toBe(root)
+  expect(root.state.draft).toBe(draft)
+  expect(root.state.images).toEqual([image])
+  expect(state.recoveryKind).toBe('unsent')
+  await channel.resumeDraft()
+  expect(state.root).not.toBe(root)
+  expect(state.root!.state.draft).toBe(draft)
+  expect(state.root!.state.images).toEqual([image])
+  expect(clients.at(-1)!.send).not.toHaveBeenCalled()
+  expect(clients.at(-1)!.newChat).not.toHaveBeenCalled()
+})
+it('does not map an unknown submission without matching authoritative stored prompt evidence', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  clients[0]!.send = vi.fn(async () => { clients[0]!.state.submission = 'unknown'; clients[0]!.state.uncertain = true })
+  state.root!.state.draft = 'The exact intended ask'
+  await channel.launch()
+  vi.mocked(api.request).mockImplementation(async path => path.includes('/messages?') ? { session_id: 'stored-1', profile: 'work', messages: [], pagination: { returned: 0, offset: 0, limit: 1 } } : { scope, principal: 'alice', profile: 'work', entry: { id: 'stored-1', order: 1, created: 1 } })
+  await channel.recoverMapping()
+  expect(api.request).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'POST' }))
+  expect(state.recovery).toBe(clients[0])
+  expect(state.root!.state.draft).toBe('The exact intended ask')
+  expect(state.error).toMatch(/not confirmed/i)
+})
+it('fences mapping continuations when the authenticated scope changes', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST' ? pending.promise : { scope, principal: 'alice', profile: 'work', entries: [], hasMore: false })
+  state.root!.state.draft = 'Old principal root'
+  const launch = channel.launch()
+  await vi.waitFor(() => expect(api.request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'POST' })))
+  channel.scope('https://hermes.test', 'bob', 'work')
+  pending.resolve({ scope, principal: 'alice', profile: 'work', entry: { id: 'stored-1', order: 1, created: 1 } })
+  await launch
+  expect(state.entries).toEqual([])
+  expect(state.root).toBeUndefined()
+  expect(state.busy).toBe(false)
+})

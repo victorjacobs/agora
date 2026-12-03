@@ -1,0 +1,134 @@
+# Experimental Agent view
+
+Settings → Experimental → **Agent view** is off by default. Enabling it adds an
+Agent destination in the existing sidebar. Classic chats, including chats named
+“Main”, keep their existing behavior. No existing chat is classified or migrated.
+There is no save/bookmark or “For later” feature.
+
+Each root ask creates a separate ordinary Hermes chat using `session.create`
+(`source: desktop`, `close_on_disconnect: false`, a new idempotency key) and
+`prompt.submit`. A model/reasoning choice prepares and configures that same real
+session through the existing production settings APIs. Slash commands remain
+available inside classic chats and owning threads; the root ask composer directs
+them there without creating a phantom channel entry. The next root starts with
+Hermes's profile defaults. Root asks run independently. A selected thread uses
+its owning `ChatClient` for followups, steering, Stop, approvals and input requests.
+The shared `ChatSurface` renders classic chats and threads, including tools,
+reasoning, tasks, processes, images, files and previews. Agent-created chats remain
+in the existing history and open there as normal classic chats.
+
+Desktop uses a channel feed and side thread; mobile uses a full-screen thread
+and the same left sidebar, never bottom tabs. Root, reply and classic drafts are
+separate transient state. The browser remembers only the opt-in display preference
+per endpoint, stable principal and launch profile. Membership/order is server-side
+and shared by authenticated devices of the same principal/profile. Reloading
+refetches transcripts from Hermes; Agora never stores transcript copies.
+
+Turning the toggle off hides Agent and returns to classic chat. It does not
+remove references, delete Hermes chats, or stop active work. Re-enabling restores
+the feed. Signing out closes browser transports, not Hermes execution. The same
+principal's references survive logout, login expiry and a new login. A different
+principal, endpoint or profile gets a separate channel. This isolates Agora
+placement metadata, **not** access to Hermes's installation-wide chat APIs.
+
+## Durable application metadata
+
+This feature requires the Node bridge and stable verified `/api/auth/me`
+`provider` and `user_id` values (plus nullable/optional `org_id`). Ungated/static
+installations or an unavailable identity/metadata API show Agent as unavailable;
+they do not reinterpret existing chats or substitute an empty channel.
+
+`AGORA_APP_DB` selects a **durable**, separate SQLite application database. The
+default is `$XDG_STATE_HOME/agora/application.sqlite`, falling back to
+`~/.local/state/agora/application.sqlite`. An empty path or `:memory:` is rejected
+by the runtime configuration helper. The bridge opens it lazily on the first
+Agent metadata request, using the existing Node SQLite infrastructure without
+another dependency. Its private directory/file modes are `0700`/`0600`. Run one
+bridge process per deployment, as required by the existing authentication bridge.
+
+The database holds only a hash of the verified principal and canonical endpoint,
+explicit profile, stored Hermes chat ID, monotonic ordering and creation time.
+It contains no transcript, title, prompt, credentials, runtime ID, browser-session
+ID, read tracking or duplicated agent execution state. Each authenticated request
+re-verifies identity server-side. The client cannot choose an owner. Membership writes require an exact current
+endpoint/principal/profile scope precondition, so a delayed write from an earlier
+login is rejected before storage rather than only ignored after its response. Mutations
+retain the bridge's Host/Origin/CSRF checks; request fields, response identity,
+profile and ordering are validated. A post-submit authenticated Hermes metadata
+lookup must confirm the exact stored ID/profile before membership is written.
+`session.create` alone only reserves an ID in the inspected Hermes baseline; it
+is not proof of durable history.
+
+Unlike `sessions.sqlite`, **back up `application.sqlite`**. Stop Agora, copy this
+file to the private backup destination, then restart; stopping the UI bridge
+does not cancel Hermes runs. Alternatively use SQLite's consistent online backup
+facility. Restore it to the same configured path with private ownership/modes
+before starting Agora. Do not copy a live SQLite file with an ordinary file copy.
+Do not include the plaintext credential cache `sessions.sqlite` in the same
+ordinary backup rule. There is deliberately no expiry, logout cascade or toggle
+cleanup for application references. Removing the application database deliberately
+loses Agent placement/order only; Hermes history remains intact. Do not delete it
+as routine auth-cache cleanup.
+
+The NixOS module sets `AGORA_APP_DB=/var/lib/agora/application.sqlite` and retains
+`StateDirectory=agora` (`0700`, `UMask=0077`) even when
+`sessionPersistence=false`. That option controls **only** the disposable auth
+cache. Back up the application file selectively, not the whole mixed state
+directory. No operator data migration or deployment is performed by this change.
+The owner's explicit approval of minimal durable Agent metadata supersedes the
+old sole-database-exception wording; AGENTS.md records that narrow exception.
+
+## Failure and bounded-read behavior
+
+Create/prompt operations are never automatically retried. Lost or malformed
+acknowledgements retain an unknown/recoverable state. A mapping outage never
+claims a successful channel launch: the real chat remains accessible in classic
+history. **Recover Agent reference** never creates or resubmits a prompt. An accepted
+submission may retry its failed metadata write; an unknown submission must first
+match the exact original user text and image count in authoritative bounded
+stored history. Empty, different or unavailable history cannot be mapped as a
+successful ask. A definitive creation/upload/submit rejection instead retains
+text and images behind **Keep editing draft**; that explicit action only prepares
+a client and restores the draft, without creating or sending a chat. Check an uncertain chat before deciding whether
+to send again. No custom source markers or title hacks are used.
+
+The feed loads a newest chronological window of 40 references, then pages older
+ones by a monotonic cursor. Deep-linked older threads require an exact,
+owner-scoped membership lookup. Only visible/near-visible cards queue previews,
+with two concurrent reads; each reads one oldest message and at most eight latest
+messages without inline image bytes. Full rich history is fetched only for the
+selected thread through the existing history/recovery implementation. Background
+ask sockets retain live execution events; only the selected Agent thread polls
+task/process details. Each isolated client is immutably bound to its expected verified endpoint,
+principal and profile. Reconnect re-verifies the scope before WebSocket attachment,
+history reads or resume; a changed scope expires the client and disables actions.
+Uncertain or in-flight sending controllers never detach. An explicit classic
+handoff quarantines the target classic chat before opening it, and retains the
+Agent uncertainty until explicit acknowledgement in that view. Idle confirmed
+offscreen controllers can detach while keeping drafts in memory; detachment never interrupts Hermes. Active work is never evicted by
+the display toggle. Feed refreshes occur only while Agent is visible and the
+document is foregrounded. Missing/deleted history shows an unavailable preview;
+references are not silently reassigned or deleted.
+
+## Verification
+
+Focused Vitest tests cover durable owner/profile/endpoint separation, restart,
+logout/new-login and second-login restoration, CSRF, stored identity verification,
+isolated last-chat/catalog behavior, independent launches, response scope fencing,
+ambiguous submission, lazy bounded previews and deep links.
+
+```sh
+AGORA_BROWSER_PATH=/path/to/chromium \
+AGORA_EVIDENCE_DIR="$TMPDIR/agora-agent-evidence" \
+  node scripts/agent-view-smoke.mjs
+```
+
+This runs the actual Vue app against fail-closed fictional HTTP/WebSocket fixtures,
+with no production/private Hermes requests or database access. It checks classic
+OFF behavior, independent running roots, exact followup/Stop ownership, draft
+separation, toggle/reload, second-device feed restoration, metadata failure recovery
+and ambiguous-disconnect no-resend. It captures desktop classic/split and mobile
+settings/feed/thread/sidebar with a provenance manifest and screenshot hashes.
+Chromium emulation is not physical iOS/WebKit or live authenticated acceptance.
+The inspected source baseline is the existing handoff's
+`e1fdf003a668f97bf5a53d7675c1e70b1dcfec34`; no Hermes changes are required or made.

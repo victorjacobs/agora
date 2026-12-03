@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { AgentStore, agentOwner, agentPrincipal } from './agent-store.ts'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -121,18 +122,21 @@ export class HermesBridge {
   private cleanupTimer: ReturnType<typeof setInterval>
   private fetcher: typeof fetch
   private store: SessionStore
+  private agentStore?: AgentStore
+  private agentDb?: string
   private disposed = false
   private servers = new Set<Server>()
   private sessionIdleSeconds: number
   private pushConfig?: PushConfig
 
-  constructor(endpoint: string, fetcher: typeof fetch = fetch, options: { publicOrigin?: string; sessionDb?: string; sessionIdleSeconds?: number; push?: PushConfig } = {}) {
+  constructor(endpoint: string, fetcher: typeof fetch = fetch, options: { publicOrigin?: string; sessionDb?: string; agentDb?: string; sessionIdleSeconds?: number; push?: PushConfig } = {}) {
     this.endpoint = endpointURL(endpoint)
     this.publicOrigin = options.publicOrigin === undefined ? undefined : publicOriginURL(options.publicOrigin)
     this.sessionCookie = this.publicOrigin ? '__Host-agora_session' : 'agora_local_session'
     this.loginCookie = this.publicOrigin ? '__Host-agora_login' : 'agora_local_login'
     this.fetcher = fetcher
     this.pushConfig = options.push
+    this.agentDb = options.agentDb
     this.sessionIdleSeconds = options.sessionIdleSeconds ?? DEFAULT_SESSION_IDLE_SECONDS
     if (!Number.isSafeInteger(this.sessionIdleSeconds) || this.sessionIdleSeconds <= 0 || !Number.isSafeInteger(this.sessionIdleSeconds * 1000)) {
       throw new Error('AGORA_SESSION_IDLE_SECONDS must be a positive integer number of seconds.')
@@ -167,6 +171,7 @@ export class HermesBridge {
     this.logins.clear()
     this.socketServer.close()
     this.store.close()
+    this.agentStore?.close()
   }
 
   private createSession(id: string, stored?: StoredSession): BrowserSession {
@@ -260,6 +265,7 @@ export class HermesBridge {
       if (loginId) this.logins.delete(loginId)
       return redirect(response, '/', [this.browserCookie(this.sessionCookie, '', 0), this.browserCookie(this.loginCookie, '', 0)])
     }
+    if (url.pathname === '/api/agora/agent') return this.handleAgent(request, response, url, method)
     if (url.pathname === '/api/agora/push') return this.handlePush(request, response, method)
     if (!allowedRoute(url.pathname, method)) throw new BridgeError(404, 'Unsupported Agora API route.')
     if (url.pathname === '/api/agora/connection') {
@@ -280,6 +286,45 @@ export class HermesBridge {
     }
     response.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/json', 'Cache-Control': 'no-store' })
     response.end(Buffer.from(await upstream.arrayBuffer()))
+  }
+
+  private async handleAgent(request: IncomingMessage, response: ServerResponse, url: URL, method: string) {
+    const session = this.browserSession(request)
+    if (!['GET', 'POST'].includes(method)) throw new BridgeError(405, 'Unsupported Agent metadata method.')
+    const profile = url.searchParams.get('profile') || ''
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(profile) || [...url.searchParams.keys()].some(key => !['profile', 'before', 'id'].includes(key))) throw new BridgeError(400, 'An explicit valid profile is required.')
+    const id = url.searchParams.get('id')
+    if (id !== null && (method !== 'GET' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id) || url.searchParams.has('before'))) throw new BridgeError(400, 'Invalid Agent reference lookup.')
+    const before = Number(url.searchParams.get('before') || 0)
+    if (!Number.isSafeInteger(before) || before < 0 || (method === 'POST' && url.searchParams.has('before'))) throw new BridgeError(400, 'Invalid Agent page cursor.')
+    const identity = await session.native.request('/api/auth/me')
+    if (!identity.ok) throw new BridgeError(identity.status === 401 ? 401 : 503, 'Agent identity is unavailable. Try again after reconnecting.')
+    let owner: string, principal: string
+    try { const value: unknown = await identity.json(); owner = agentOwner(this.endpoint.href, value); principal = agentPrincipal(value) }
+    catch { throw new BridgeError(503, 'Agent view requires a verified stable Hermes principal.') }
+    const stillCurrent = () => {
+      if (this.browserSession(request) !== session) throw new BridgeError(401, 'Your Hermes login changed. Reopen Agent view.')
+    }
+    stillCurrent()
+    const scope = JSON.stringify([this.endpoint.href.replace(/\/$/, ''), principal, profile])
+    if (!this.agentDb) throw new BridgeError(503, 'Durable Agent metadata storage is unavailable.')
+    this.agentStore ||= new AgentStore(this.agentDb)
+    if (method === 'GET') {
+      const entry = id === null ? undefined : this.agentStore.get(owner, profile, id)
+      return json(response, 200, { scope, principal, profile, ...(id === null ? this.agentStore.list(owner, profile, before) : { entries: entry ? [entry] : [], hasMore: false }) })
+    }
+    let value: unknown
+    try { value = JSON.parse(await readBody(request, 4096) || '') }
+    catch (error) { if (error instanceof BridgeError) throw error; throw new BridgeError(400, 'Invalid Agent reference.') }
+    const body = value as { id?: unknown; scope?: unknown } | null
+    if (!body || Object.keys(body).length !== 2 || typeof body.scope !== 'string' || typeof body.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(body.id)) throw new BridgeError(400, 'Invalid Agent reference.')
+    if (body.scope !== scope) throw new BridgeError(409, 'Your Hermes scope changed. Reopen Agent view before writing a reference.')
+    const metadata = await session.native.request(`/api/sessions/${encodeURIComponent(body.id)}?profile=${encodeURIComponent(profile)}`)
+    if (!metadata.ok) throw new BridgeError(metadata.status === 404 ? 404 : 503, 'The stored chat could not be verified. No Agent reference was written.')
+    const stored = await metadata.json() as { id?: unknown; profile?: unknown }
+    if (stored.id !== body.id || stored.profile !== profile) throw new BridgeError(502, 'Hermes returned a different stored chat identity. No Agent reference was written.')
+    stillCurrent()
+    return json(response, 200, { scope, principal, profile, entry: this.agentStore.add(owner, profile, body.id) })
   }
 
   private browserSession(request: IncomingMessage): BrowserSession {

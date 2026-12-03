@@ -1,5 +1,15 @@
 # Implementation handoff
 
+## Experimental Agent view
+
+See [experimental-agent-view.md](experimental-agent-view.md) for the approved
+scope, shared production ChatSurface/ChatClient architecture, multiple independent
+runtime sessions, reserved-versus-durable identity handling, stable verified
+principal ownership, separate durable application SQLite lifecycle/backups and
+synthetic-only acceptance boundaries. This explicit storage exception is additive
+to the auth-cache and push exceptions described below; no Hermes internals are
+read and no transcript database or independent identity provider is introduced.
+
 ## Mobile sidebar navigation
 
 At widths up to 760px, the existing `navigationSheet` native dialog and deferred
