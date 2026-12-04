@@ -6,7 +6,8 @@ import ThinkingTrace from './ThinkingTrace.vue'
 import { generatedImage } from './hermes/media'
 import type { Message } from './hermes/types'
 
-const props = defineProps<{ turn: ConversationTurn; thinking: boolean; profile?: string }>()
+const props = defineProps<{ turn: ConversationTurn; thinking: boolean; profile?: string; userName?: string }>()
+const author = computed(() => props.turn.role === 'user' ? props.userName || 'You' : props.turn.role === 'assistant' ? 'Hermes' : '')
 const completionNotice = computed(() => props.turn.blocks.every(block => block.kind === 'text' && ['async_delegation_complete', 'process_complete'].includes(block.message.kind || '')))
 defineEmits<{ imageLoad: [] }>()
 function runningTools(messages: Message[]) { return messages.filter(message => message.tool?.status === 'running') }
@@ -17,7 +18,8 @@ function toolContext(messages: Message[]) {
 </script>
 
 <template>
-  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice }]" :aria-label="turn.role === 'user' ? 'You' : turn.role === 'assistant' ? 'Hermes' : undefined">
+  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice }]" :aria-label="author || undefined">
+    <div v-if="author" class="message-author">{{ author }}</div>
     <div v-for="block in turn.blocks" :key="block.key" class="message-block">
       <div v-if="block.kind === 'text' && block.message.images?.length" class="user-images"><MarkdownMessage v-for="(source, index) in block.message.images" :key="index" :profile="profile" :text="`![Attached image](<${source}>)`" @image-load="$emit('imageLoad')" /></div>
       <ThinkingTrace v-if="block.kind === 'text' && (block.message.reasoning?.text || turn.role === 'assistant' && !block.message.text.trim() && thinking)" :text="block.message.reasoning?.text || ''" :active="block.message.reasoning?.active ?? thinking" />
@@ -75,7 +77,7 @@ function toolContext(messages: Message[]) {
 .command-output h3 { margin: 0 0 8px; font: 550 12px ui-monospace, monospace; color: var(--muted); }
 .command-output pre { margin: 0; border: 0; padding: 0; background: transparent; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; font-size: 12px; }
 .task-result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font-size: 12px; }
-.message-block + .message-block { margin-top: 16px; }
+.message-block + .message-block { margin-top: 8px; }
 .message-kind { display: inline-block; color: var(--muted); margin-bottom: 8px; }
 .tool-group { border: 1px solid var(--border); border-radius: 9px; background: var(--panel); overflow: hidden; }
 .tool-group > summary { display: flex; align-items: center; gap: 8px; list-style: none; padding: 10px 12px; font-size: 12px; color: var(--secondary-text); cursor: pointer; }

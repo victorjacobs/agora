@@ -18,7 +18,13 @@ reasoning, tasks, processes, images, files and previews. Agent-created chats rem
 in the existing history and open there as normal classic chats.
 
 Desktop uses a channel feed and side thread; mobile uses a full-screen thread
-and the same left sidebar, never bottom tabs. Root, reply and classic drafts are
+and the same left sidebar, never bottom tabs. Messages use compact, left-aligned
+bold author names inline with the first paragraph (the signed-in display name,
+or “You” when unavailable, and “Hermes” in the blue accent) rather than user bubbles
+or avatars. Rich blocks keep their normal layout. The compact thread reply follows the last
+message in the same scroll area, with no model/reasoning selectors; Agent roots
+retain those selectors, and classic composers retain their settings and layout.
+Root, reply and classic drafts are
 separate transient state. The browser remembers only the opt-in display preference
 per endpoint, stable principal and launch profile. Membership/order is server-side
 and shared by authenticated devices of the same principal/profile. Reloading

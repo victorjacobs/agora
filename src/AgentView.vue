@@ -10,6 +10,7 @@ const feed = ref<HTMLElement>()
 const following = ref(true)
 function trackFeed() { const element = feed.value; if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
 const selected = computed(() => props.state.threads.get(props.state.selected))
+const userName = computed(() => props.state.root?.state.authRequired && props.state.root.state.identity !== 'Signed in' ? props.state.root.state.identity || 'You' : 'You')
 const visible = new Set<string>()
 let observer: IntersectionObserver | undefined
 let timer: ReturnType<typeof setInterval> | undefined
@@ -69,15 +70,14 @@ onBeforeUnmount(() => { observer?.disconnect(); clearInterval(timer) })
         <template v-for="(entry, index) in state.entries" :key="entry.id">
           <h2 v-if="index === 0 || day(state.entries[index - 1]!) !== day(entry)" class="agent-day">{{ day(entry) }}</h2>
           <article class="agent-ask" :class="{ selected: state.selected === entry.id }" :data-agent-id="entry.id">
-            <div class="agent-byline">You <time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }}</time></div>
-            <p class="agent-question">{{ ask(entry) }}</p>
-            <p v-if="preview(entry)" class="agent-preview">{{ preview(entry) }}</p>
+            <p class="agent-question"><span class="agent-byline"><time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }}</time><strong>{{ userName }}</strong></span> <span>{{ ask(entry) }}</span></p>
+            <p v-if="preview(entry)" class="agent-preview"><strong class="message-author">Hermes</strong> <span>{{ preview(entry) }}</span></p>
             <p v-if="entry.error" class="muted" role="status">{{ entry.error }} <button class="text-button" @click="channel.preview(entry.id)">Retry preview</button></p>
             <div class="agent-ask-actions"><button class="text-button" @click="channel.open(entry.id)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>Open thread</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
           </article>
         </template>
       </div>
-      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
+      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only compact input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
     </section>
     <section v-if="state.selected" class="agent-thread" aria-label="Agent thread">
       <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><h2>Thread</h2><button v-if="selected" class="text-button" @click="emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
@@ -85,7 +85,7 @@ onBeforeUnmount(() => { observer?.disconnect(); clearInterval(timer) })
       <template v-else>
         <div v-if="selected.state.error" class="banner warning" role="alert">{{ selected.state.error }}<button v-if="selected.state.connection === 'failed'" @click="selected.connect()">Reconnect</button></div>
         <div v-if="selected.state.uncertain" class="banner warning" role="alert">The last send may have reached Hermes. Check the chat before sending again.<button :disabled="selected.state.connection !== 'ready'" @click="selected.acknowledgeUncertain()">I’ve checked; keep editing</button></div>
-        <ChatSurface :key="state.selected" :state="selected.state" :chat="selected" :mobile="mobile" :keyboard-visible="keyboardVisible" input-id="agent-reply" placeholder="Reply in thread…" input-label="Reply in thread" @focus="emit('focus')" @blur="emit('blur')" />
+        <ChatSurface :key="state.selected" :state="selected.state" :chat="selected" :mobile="mobile" :keyboard-visible="keyboardVisible" inline-reply input-id="agent-reply" placeholder="Reply in thread…" input-label="Reply in thread" @focus="emit('focus')" @blur="emit('blur')" />
       </template>
     </section>
   </div>

@@ -13,15 +13,17 @@ import CommandApprovalCard from './CommandApprovalCard.vue'
 import ImageAttachments from './ImageAttachments.vue'
 import SlashCommands from './SlashCommands.vue'
 import ComposerSettings from './ComposerSettings.vue'
-const props = withDefaults(defineProps<{ state: ChatState; chat: Pick<ChatClient, keyof ChatClient>; mobile: boolean; keyboardVisible?: boolean; disabled?: boolean; composerOnly?: boolean; inputId?: string; placeholder?: string; inputLabel?: string; lockDraft?: boolean; slashCommands?: boolean; submit?: () => Promise<void> }>(), { inputId: 'prompt', placeholder: 'Message Hermes…', inputLabel: 'Message Hermes', slashCommands: true })
+const props = withDefaults(defineProps<{ state: ChatState; chat: Pick<ChatClient, keyof ChatClient>; mobile: boolean; keyboardVisible?: boolean; disabled?: boolean; composerOnly?: boolean; compact?: boolean; inlineReply?: boolean; inputId?: string; placeholder?: string; inputLabel?: string; lockDraft?: boolean; slashCommands?: boolean; submit?: () => Promise<void> }>(), { inputId: 'prompt', placeholder: 'Message Hermes…', inputLabel: 'Message Hermes', slashCommands: true })
 const emit = defineEmits<{ focus: []; blur: [] }>()
 const transcript = ref<HTMLElement>()
+const scrolling = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
 const attachments = ref<InstanceType<typeof ImageAttachments>>()
 const slashPicker = ref<InstanceType<typeof SlashCommands>>()
 const composerFocused = ref(false)
 const composerPointer = window.matchMedia('(pointer: coarse)')
 const following = ref(true)
+const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
 const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, showingThinking.value))
 const runningTasks = computed(() => props.state.tasks.filter(taskRunning))
@@ -29,9 +31,10 @@ const activeProcesses = computed(() => props.state.processes.filter(process => p
 const displayedRequests = computed(() => props.state.requests)
 const displayedApprovals = computed(() => props.state.approvals.filter(approval => !props.state.requests.some(request => request.method === 'approval' && approval.request_id && request.params.request_id === approval.request_id)))
 const actionsDisabled = computed(() => props.disabled || props.state.connection !== 'ready' || props.state.actionPending || props.state.settingsPending)
-function trackScroll() { const element = transcript.value; if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
-async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight; following.value = true }
-async function loadOlder() { const element = transcript.value, height = element?.scrollHeight || 0, top = element?.scrollTop || 0; following.value = false; await props.chat.older(); await nextTick(); if (element) element.scrollTop = top + element.scrollHeight - height }
+function scrollElement() { return props.inlineReply ? scrolling.value : transcript.value }
+function trackScroll() { const element = scrollElement(); if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
+async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element) element.scrollTop = element.scrollHeight; following.value = true }
+async function loadOlder() { const element = scrollElement(), height = element?.scrollHeight || 0, top = element?.scrollTop || 0; following.value = false; await props.chat.older(); await nextTick(); if (element) element.scrollTop = top + element.scrollHeight - height }
 async function send() {
   const { state, chat } = props
   if (props.disabled) return
@@ -51,16 +54,17 @@ async function send() {
 }
 function keepComposerFocus(event: MouseEvent) { if (composerPointer.matches && composerFocused.value && props.keyboardVisible && event.button === 0 && !(event.currentTarget as HTMLButtonElement).disabled) event.preventDefault() }
 function composerKey(event: KeyboardEvent) { if (event.key === 'Enter' && composerPointer.matches) return; if (slashPicker.value?.keydown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send() } }
-function resizeComposer() { const input = composer.value; if (!input) return; input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 240)}px` }
-watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, ...props.state.tasks.map(task => `${task.key}:${task.status}`)], () => { if (following.value) void scrollToLatest(false) }, { flush: 'post' })
+function resizeComposer() { const input = composer.value; if (!input) return; input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 240)}px`; if (props.inlineReply && following.value) void scrollToLatest(false) }
+watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, props.state.running, props.state.activity, ...props.state.tasks.map(task => `${task.key}:${task.status}`), ...(props.inlineReply ? [props.state.images.length, props.state.processError, ...props.state.processes.map(process => `${process.id}:${process.status}`)] : [])], () => { if (following.value) void scrollToLatest(false) }, { flush: 'post' })
 watch(() => props.state.selected, () => { following.value = true; void scrollToLatest() })
-watch([() => props.state.draft, composer, () => props.mobile], resizeComposer, { flush: 'post' })
+watch([() => props.state.draft, composer, () => props.mobile, () => props.compact, () => props.inlineReply], resizeComposer, { flush: 'post' })
 onMounted(() => window.addEventListener('resize', resizeComposer))
 onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
 </script>
 <template>
-  <div class="chat-surface" :class="{ 'composer-only': composerOnly }">
-      <div v-if="!composerOnly" ref="transcript" class="transcript" tabindex="0" aria-label="Chat messages" @scroll="trackScroll">
+  <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'compact-composer': compact || inlineReply, 'inline-reply': inlineReply }">
+    <div ref="scrolling" class="chat-scroll" :tabindex="inlineReply ? 0 : undefined" :aria-label="inlineReply ? 'Chat messages' : undefined" @scroll="inlineReply && trackScroll()">
+      <div v-if="!composerOnly" ref="transcript" class="transcript" :tabindex="inlineReply ? undefined : 0" :aria-label="inlineReply ? undefined : 'Chat messages'" @scroll="trackScroll">
         <div class="conversation-width">
           <button v-if="state.hasOlder" class="older-button" :disabled="state.olderLoading || state.connection !== 'ready'" @click="loadOlder">{{ state.olderLoading ? 'Loading…' : '↑ Load older messages' }}</button>
           <div v-if="!state.messages.length && !state.running" class="empty-conversation">
@@ -68,7 +72,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
             <p>Bring a wild idea, a stubborn bug, or that thing you’ve been putting off.</p>
           </div>
           <template v-for="item in displayedItems" :key="item.key">
-            <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :profile="state.profile" :thinking="showingThinking" @image-load="scrollToLatest(false)" />
+            <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :user-name="userName" :profile="state.profile" :thinking="showingThinking" @image-load="scrollToLatest(false)" />
             <BackgroundTasks v-else :tasks="item.tasks" error="" :connected="true" />
           </template>
           <div v-if="!state.compressing && (state.activity || state.running || displayedRequests.length || displayedApprovals.length)" class="activity" role="status"><span v-if="state.running" class="pulse" aria-hidden="true"></span>{{ displayedRequests.length || displayedApprovals.length ? 'Waiting for your approval or input' : state.activity || 'Working…' }}</div>
@@ -80,7 +84,6 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
           </template>
         </div>
       </div>
-      <button v-if="!following && !composerOnly" class="jump-latest" @click="scrollToLatest()">↓ Latest messages</button>
 
       <footer class="composer-footer">
         <div v-if="state.compressing" class="compression-status conversation-width" role="status" :title="state.compressionDetail"><span class="session-indicator" aria-hidden="true"></span><span>Compressing context…</span></div>
@@ -95,14 +98,16 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
           <ImageAttachments ref="attachments" :images="state.images" :scope="JSON.stringify([state.selected, state.profile])" :disabled="lockDraft || state.sending || state.readingImages || state.running || state.compressing || state.connection !== 'ready'" @add="state.images.push($event)" @remove="state.images = state.images.filter(image => image.id !== $event)" @error="state.error = $event" @busy="state.readingImages = $event" />
           <SlashCommands v-if="slashCommands" ref="slashPicker" :id-prefix="inputId === 'prompt' ? 'slash' : `${inputId}-slash`" :draft="state.draft" :scope="JSON.stringify([state.runtime, state.profile])" :connected="state.connection === 'ready'" :load="() => chat.commands()" @select="state.draft = $event; composer?.focus()" />
           <label class="sr-only" :for="inputId">{{ inputLabel }}</label>
-          <textarea :id="inputId" ref="composer" v-model="state.draft" @focus="composerFocused = true; emit('focus')" @blur="composerFocused = false; emit('blur')" :role="slashPicker?.visible ? 'combobox' : undefined" :aria-expanded="slashPicker?.visible ? true : undefined" :aria-controls="slashPicker?.visible ? slashPicker.listId : undefined" :aria-activedescendant="slashPicker?.activeId" :aria-autocomplete="slashPicker?.visible ? 'list' : undefined" :readonly="lockDraft" :rows="mobile ? 1 : 2" enterkeyhint="enter" :placeholder="placeholder" :title="composerPointer.matches ? 'Enter for a new line' : state.running ? 'Enter to steer · Shift + Enter for a new line' : 'Enter to send · Shift + Enter for a new line'" :disabled="state.connection === 'expired' || state.connection === 'closed'" @keydown="composerKey"></textarea>
+          <textarea :id="inputId" ref="composer" v-model="state.draft" @focus="composerFocused = true; emit('focus')" @blur="composerFocused = false; emit('blur')" :role="slashPicker?.visible ? 'combobox' : undefined" :aria-expanded="slashPicker?.visible ? true : undefined" :aria-controls="slashPicker?.visible ? slashPicker.listId : undefined" :aria-activedescendant="slashPicker?.visible ? slashPicker.activeId : undefined" :aria-autocomplete="slashPicker?.visible ? 'list' : undefined" :readonly="lockDraft" :rows="mobile || compact || inlineReply ? 1 : 2" enterkeyhint="enter" :placeholder="placeholder" :title="composerPointer.matches ? 'Enter for a new line' : state.running ? 'Enter to steer · Shift + Enter for a new line' : 'Enter to send · Shift + Enter for a new line'" :disabled="state.connection === 'expired' || state.connection === 'closed'" @keydown="composerKey"></textarea>
           <div class="composer-bottom">
-            <div class="composer-options"><ComposerSettings :state="state" @model="chat.chooseModel($event)" @reasoning="chat.chooseReasoning($event)" @confirm="state.modelConfirmation && chat.chooseModel(state.modelConfirmation, true)" @cancel="state.modelConfirmation = undefined" @retry="chat.refreshSettings()" /></div>
+            <div v-if="!inlineReply" class="composer-options"><ComposerSettings :state="state" @model="chat.chooseModel($event)" @reasoning="chat.chooseReasoning($event)" @confirm="state.modelConfirmation && chat.chooseModel(state.modelConfirmation, true)" @cancel="state.modelConfirmation = undefined" @retry="chat.refreshSettings()" /></div>
             <button v-if="state.running" type="button" class="stop" :disabled="actionsDisabled" @click="chat.stop()">■ Stop</button>
             <button v-if="state.running" class="primary send" @mousedown="keepComposerFocus" :disabled="disabled || !chat.canSteer()" type="submit" title="Send guidance to the running turn without interrupting it">{{ state.sending ? 'Steering…' : 'Steer ↑' }}</button>
             <button v-else class="primary send" @mousedown="keepComposerFocus" :disabled="state.runtime ? (!chat.canSend() || disabled) : disabled || state.connection !== 'ready' || state.settingsPending || state.readingImages || (!state.draft.trim() && !state.images.length)" type="submit">{{ state.sending ? 'Sending…' : 'Send ↑' }}</button>
           </div>
         </form>
       </footer>
+    </div>
+    <button v-if="!following && !composerOnly" class="jump-latest" @click="scrollToLatest()">↓ Latest messages</button>
   </div>
 </template>

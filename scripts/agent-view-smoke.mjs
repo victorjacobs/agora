@@ -112,7 +112,11 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, 'No page overflow')
     const path = resolve(output, `${name}.png`); await page.screenshot({ path, animations: 'disabled' })
     const bytes = await (await import('node:fs/promises')).readFile(path)
-    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex') })
+    const composers = await page.locator('.chat-surface:visible').evaluateAll(surfaces => surfaces.map(surface => {
+      const form = surface.querySelector('.composer'), input = surface.querySelector('textarea'), last = surface.querySelector('.message:last-of-type')
+      return { id: input?.id, height: form?.getBoundingClientRect().height, messageGap: form && last ? form.getBoundingClientRect().top - last.getBoundingClientRect().bottom : null, modelControls: surface.querySelectorAll('select[aria-label="Model"], select[aria-label="Reasoning effort"]').length }
+    }))
+    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers })
   }
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(desktop)
@@ -131,6 +135,14 @@ try {
   await page.locator('#agent-reply').waitFor()
   await page.locator('.agent-thread').getByText('Three worth revisiting:', { exact: false }).waitFor()
   await page.locator('[data-agent-id=backup]').getByText('Running', { exact: true }).waitFor()
+  assert.equal(await page.locator('.agent-thread select[aria-label="Model"], .agent-thread select[aria-label="Reasoning effort"]').count(), 0)
+  assert.equal(await page.locator('.agent-channel select[aria-label="Model"], .agent-channel select[aria-label="Reasoning effort"]').count(), 2)
+  assert.deepEqual(await page.locator('.agent-thread .message-author').allTextContents(), ['Fictional operator', 'Hermes'])
+  const threadGeometry = await page.locator('.agent-thread').evaluate(thread => {
+    const composer = thread.querySelector('.composer').getBoundingClientRect(), last = [...thread.querySelectorAll('.message')].at(-1).getBoundingClientRect()
+    return { composerHeight: composer.height, messageGap: composer.top - last.bottom }
+  })
+  assert.ok(threadGeometry.composerHeight <= 64 && threadGeometry.messageGap >= 0 && threadGeometry.messageGap <= 24, JSON.stringify(threadGeometry))
   await capture(page, 'desktop-agent-split')
   await page.locator('#agent-reply').fill('Independent Linux reply draft')
   await page.locator('#agent-root').fill('First independent task')
@@ -231,7 +243,39 @@ try {
   await phone.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
   await phone.locator('#agent-reply').waitFor({ state: 'visible' })
   assert.equal(await phone.locator('#agent-root').isVisible(), false)
+  const alignment = await phone.locator('.agent-thread .composer').evaluate(form => {
+    const center = selector => { const rect = form.querySelector(selector).getBoundingClientRect(); return rect.y + rect.height / 2 }
+    const input = center('textarea'), attachment = center('.attach-image'), send = center('.send')
+    return { input, attachment, send }
+  })
+  assert.ok(Math.abs(alignment.input - alignment.attachment) < 2 && Math.abs(alignment.input - alignment.send) < 2, JSON.stringify(alignment))
+  const compactAuthor = await phone.locator('.agent-thread .message').first().evaluate(message => {
+    const author = message.querySelector('.message-author').getBoundingClientRect()
+    const text = message.querySelector('.markdown p')
+    const range = document.createRange(); range.selectNodeContents(text)
+    const firstLine = range.getClientRects()[0]
+    return { authorY: author.y, textY: firstLine.y }
+  })
+  assert.ok(Math.abs(compactAuthor.authorY - compactAuthor.textY) < 4, JSON.stringify(compactAuthor))
   await capture(phone, 'mobile-agent-thread')
+  await phone.locator('#agent-reply').fill(Array.from({ length: 20 }, (_, index) => `Line ${index + 1}`).join('\n'))
+  const replyInput = await phone.locator('#agent-reply').boundingBox()
+  assert.ok(replyInput.height > 100 && replyInput.height <= 240 && replyInput.y + replyInput.height <= 844)
+  await phone.locator('.agent-thread input[type=file]').setInputFiles({ name: 'fictional.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') })
+  await phone.locator('.agent-thread .attachment-preview').waitFor()
+  await phone.getByRole('button', { name: 'Remove fictional.png', exact: true }).click()
+  await phone.locator('#agent-reply').fill('')
+  finish('linux', Array.from({ length: 40 }, (_, index) => `Long thread paragraph ${index + 1}.`).join('\n\n'))
+  const threadScroll = phone.locator('.agent-thread .chat-scroll')
+  await phone.locator('.agent-thread').getByText('Long thread paragraph 40.', { exact: true }).waitFor()
+  await phone.locator('#agent-reply').scrollIntoViewIfNeeded()
+  await threadScroll.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')) })
+  await phone.locator('.agent-thread .jump-latest').waitFor({ state: 'visible' })
+  finish('linux', 'A later update must not pull you away from older messages.')
+  await phone.locator('.agent-thread').getByText('A later update must not pull you away from older messages.', { exact: true }).waitFor()
+  assert.equal(await threadScroll.evaluate(element => element.scrollTop), 0)
+  await phone.locator('.agent-thread .jump-latest').click()
+  await phone.waitForFunction(() => { const element = document.querySelector('.agent-thread .chat-scroll'); return element.scrollHeight - element.scrollTop - element.clientHeight < 2 })
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await phone.getByRole('button', { name: 'Agent', exact: true }).click()
   await phone.getByRole('button', { name: 'Close thread', exact: true }).click()

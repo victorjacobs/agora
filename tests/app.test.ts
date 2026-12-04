@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 import App from '../src/App.vue'
+import ChatSurface from '../src/ChatSurface.vue'
 import { ChatClient, initialState } from '../src/hermes/chat'
 import { AgentChannel } from '../src/hermes/agent-channel'
 import { HermesApi } from '../src/hermes/api'
@@ -35,6 +36,31 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('keeps thread replies inline and settings-free while retaining named messages and classic settings', async () => {
+    const state = reactive(initialState())
+    Object.assign(state, { connection: 'ready', authRequired: true, identity: 'Victor', selected: 'thread', profile: 'work', messages: [{ key: 'ask', role: 'user', text: 'A focused question' }, { key: 'reply', role: 'assistant', text: 'A focused answer' }] })
+    const client = new ChatClient(state), inline = ref(true)
+    const host = document.createElement('div'); document.body.append(host)
+    const app = createApp(() => h(ChatSurface, { state, chat: client, mobile: false, inlineReply: inline.value }))
+    app.mount(host)
+    cleanup = () => { app.unmount(); client.dispose(); host.remove() }
+    await nextTick()
+    expect([...host.querySelectorAll('.message-author')].map(element => element.textContent)).toEqual(['Victor', 'Hermes'])
+    expect(host.querySelector('select[aria-label="Model"]')).toBeNull()
+    expect(host.querySelector('select[aria-label="Reasoning effort"]')).toBeNull()
+    const scroll = host.querySelector('.chat-scroll')!
+    expect(scroll.contains(host.querySelector('.transcript'))).toBe(true)
+    expect(scroll.contains(host.querySelector('.composer-footer'))).toBe(true)
+    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('1')
+    inline.value = false
+    await nextTick()
+    expect(host.querySelector('select[aria-label="Model"]')).not.toBeNull()
+    expect(host.querySelector('select[aria-label="Reasoning effort"]')).not.toBeNull()
+    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('2')
+    state.authRequired = false
+    await nextTick()
+    expect(host.querySelector('.message-author')?.textContent).toBe('You')
+  })
   it.each(['rail', 'toggle', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     Object.defineProperties(HTMLDialogElement.prototype, {
