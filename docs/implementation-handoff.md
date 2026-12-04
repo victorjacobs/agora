@@ -23,6 +23,11 @@ It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
 
 ## Experimental Agent view
 
+Classic chat and Agent use the same compact, one-line, auto-growing composer.
+Model/reasoning controls remain available in classic chat and the Agent root;
+thread replies keep their settings-free inline layout. Compact sizing is the
+shared default, not an Agent-only mode.
+
 See [experimental-agent-view.md](experimental-agent-view.md) for the approved
 scope, shared production ChatSurface/ChatClient architecture, multiple independent
 runtime sessions, reserved-versus-durable identity handling, stable verified

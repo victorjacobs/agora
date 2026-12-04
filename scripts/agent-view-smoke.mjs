@@ -161,6 +161,8 @@ try {
       const form = surface.querySelector('.composer'), input = surface.querySelector('textarea'), last = surface.querySelector('.message:last-of-type')
       return { id: input?.id, height: form?.getBoundingClientRect().height, messageGap: form && last ? form.getBoundingClientRect().top - last.getBoundingClientRect().bottom : null, modelControls: surface.querySelectorAll('select[aria-label="Model"], select[aria-label="Reasoning effort"]').length }
     }))
+    if (name === 'desktop-classic-completed-collapsed') assert.ok(composers[0].height < 90, 'Classic chat uses the compact composer')
+    if (name === 'desktop-agent-split') assert.ok(Math.abs(composers.find(composer => composer.id === 'agent-root').height - captures[0].composers[0].height) < 1, 'Classic and Agent use the same compact composer height')
     captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers, messageIndent, userColors })
   }
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
@@ -168,6 +170,11 @@ try {
   const page = await desktop.newPage(); page.on('pageerror', error => errors.push(error.message))
   await page.goto(`${origin}/?session=classic`)
   await page.getByText('The checklist is ready for review.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#prompt').getAttribute('rows'), '1')
+  await page.locator('#prompt').fill(Array.from({ length: 20 }, (_, index) => `Classic line ${index + 1}`).join('\n'))
+  await page.waitForFunction(() => { const input = document.querySelector('#prompt'); return input.getBoundingClientRect().height > 100 && input.getBoundingClientRect().height <= 240 })
+  await page.locator('#prompt').fill('')
+  await page.waitForFunction(() => document.querySelector('#prompt').getBoundingClientRect().height < 40)
   await page.locator('#prompt').fill('Classic draft stays here')
   assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 0)
   const classicLog = page.locator('main > .chat-surface .turn-activity')

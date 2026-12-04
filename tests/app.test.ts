@@ -56,7 +56,7 @@ describe('chat interface', () => {
     await nextTick()
     expect(host.querySelector('select[aria-label="Model"]')).not.toBeNull()
     expect(host.querySelector('select[aria-label="Reasoning effort"]')).not.toBeNull()
-    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('2')
+    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('1')
     state.authRequired = false
     await nextTick()
     expect(host.querySelector('.message-author')?.textContent).toBe('You')
@@ -508,25 +508,25 @@ describe('chat interface', () => {
     expect(client.state.selected).toBe('stored')
     vi.restoreAllMocks()
   })
-  it('uses one mobile composer row and remeasures when crossing the desktop breakpoint', async () => {
+  it('keeps one composer row and remeasures wrapping when crossing the desktop breakpoint', async () => {
     const media = Object.assign(new EventTarget(), { matches: false })
     vi.stubGlobal('matchMedia', vi.fn(query => query === '(max-width: 760px)' ? media : { matches: false }))
     const { host, client } = mountApp()
     await nextTick()
     const input = host.querySelector<HTMLTextAreaElement>('#prompt')!
-    Object.defineProperty(input, 'scrollHeight', { get: () => input.rows === 1 ? 29 : 58 })
+    Object.defineProperty(input, 'scrollHeight', { get: () => media.matches ? 58 : 29 })
     client.state.draft = 'Retain this draft'
     await nextTick()
-    expect(input.rows).toBe(2)
-    expect(input.style.height).toBe('58px')
+    expect(input.rows).toBe(1)
+    expect(input.style.height).toBe('29px')
     media.matches = true
     media.dispatchEvent(new Event('change')); await nextTick()
     expect(input.rows).toBe(1)
-    expect(input.style.height).toBe('29px')
+    expect(input.style.height).toBe('58px')
     media.matches = false
     media.dispatchEvent(new Event('change')); await nextTick()
-    expect(input.rows).toBe(2)
-    expect(input.style.height).toBe('58px')
+    expect(input.rows).toBe(1)
+    expect(input.style.height).toBe('29px')
     expect(input.value).toBe('Retain this draft')
   })
 

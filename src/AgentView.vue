@@ -77,7 +77,7 @@ onBeforeUnmount(() => { observer?.disconnect(); clearInterval(timer) })
           </article>
         </template>
       </div>
-      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only compact input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
+      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
     </section>
     <section v-if="state.selected" class="agent-thread" aria-label="Agent thread">
       <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><h2>Thread</h2><button v-if="selected" class="text-button" @click="emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
