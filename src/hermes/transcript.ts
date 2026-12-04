@@ -48,13 +48,15 @@ export interface ConversationTurn {
 
 export function conversationTurns(messages: Message[], running: boolean): ConversationTurn[] {
   const turns: ConversationTurn[] = []
+  const lastUser = messages.findLastIndex(message => message.role === 'user')
   for (const [index, original] of messages.entries()) {
     const text = ['user', 'assistant'].includes(original.role) ? withoutRecalledContext(original.text, running && original.role === 'assistant' && index === messages.length - 1) : original.text
     const message = text === original.text ? original : { ...original, text }
     if (original.role === 'user' && text !== original.text && !text.trim() && !original.images?.length) continue
     const notification = ['async_delegation_complete', 'process_complete'].includes(message.kind || '')
     if (message.role === 'system' && !notification && message.kind !== 'slash_command') continue
-    if (message.role === 'assistant' && !message.text.trim() && !message.reasoning?.text && !(running && index === messages.length - 1)) continue
+    const liveAnchor = running && index > lastUser && message.key.startsWith('live-') && message.timestamp !== undefined
+    if (message.role === 'assistant' && !message.text.trim() && !message.reasoning?.text && !(liveAnchor || running && index === messages.length - 1)) continue
     const role = notification ? 'other' : message.role === 'tool' || message.role === 'assistant' ? 'assistant' : message.role === 'user' ? 'user' : 'other'
     let turn = turns.at(-1)
     if (!turn || role !== 'assistant' || turn.role !== 'assistant') {

@@ -15,11 +15,14 @@ green in light/dark themes; Hermes stays blue. Disclosure choices survive live
 completion/history-key replacement within the same known user/notification
 boundary, without storing transcript content in browser storage.
 
-Saved user/assistant turns show a local-time `HH:mm` timestamp in a compact
-gutter, using Hermes's stored epoch-second `timestamp` field. Agent feed times
-also use 24-hour time. Missing/invalid times stay absent, including live frames
-without an authoritative timestamp; opening a chat never invents historical
-arrival times. The date is available in the timestamp tooltip.
+User/assistant turns show a local-time `HH:mm` timestamp in a compact gutter.
+Newly submitted messages and steers use their local send time; new live assistant
+rows use their first-received time, including reasoning/interim-only starts.
+The initial assistant time remains visible through tool activity. Prompt sync and
+completion/history recovery reconcile these provisional times with Hermes's
+stored epoch-second `timestamp` field. Agent feed times also use 24-hour time.
+Missing/invalid historical times stay absent; opening a chat never invents arrival
+times for old rows or recovered inflight snapshots. The date is in the tooltip.
 
 Steers use the ordinary user row: the sender, muted `(steer)` modifier and first
 sentence share a line. The modifier is part of the author header, not a separate

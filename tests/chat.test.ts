@@ -156,6 +156,50 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
+  it('timestamps live prompts and the first assistant phase immediately, then reconciles saved server times', async () => {
+    const { chat, state, api, gateway } = setup('a')
+    await chat.start('work')
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      state.draft = 'Timestamp this new question'
+      await chat.send()
+      const local = state.messages.at(-1)!
+      expect(local.timestamp).toBe(now / 1000)
+      expect(state.messages[0]!.timestamp).toBeUndefined()
+      const savedPrompt = deferred<HistoryPage>()
+      vi.mocked(api.history).mockReturnValueOnce(savedPrompt.promise)
+      clock.mockReturnValue(now + 1000)
+      gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 1 })
+      expect(state.messages.at(-1)?.timestamp).toBe((now + 1000) / 1000)
+      gateway.onEvent({ type: 'tool.start', session_id: 'runtime-a', seq: 2, payload: { tool_id: 'check', name: 'read_file' } })
+      const turn = conversationTimeline(state.messages, [], true).at(-1)!
+      expect(turn.kind === 'turn' && turn.turn.blocks.some(block => block.kind === 'text' && block.message.timestamp === (now + 1000) / 1000)).toBe(true)
+      clock.mockReturnValue(now + 2000)
+      gateway.onEvent({ type: 'message.delta', session_id: 'runtime-a', seq: 3, payload: { text: 'Checking the files.' } })
+      expect(state.messages.at(-1)?.timestamp).toBe((now + 2000) / 1000)
+      const user = { id: 2, role: 'user', content: 'Timestamp this new question', timestamp: (now - 500) / 1000 }
+      savedPrompt.resolve({ ...history('a'), messages: [user] })
+      await vi.waitFor(() => expect(local.rowId).toBe(2))
+      expect(local.timestamp).toBe(user.timestamp)
+      vi.mocked(api.history).mockResolvedValue({ ...history('a', 3), messages: [history('a').messages[0]!, user, { id: 3, role: 'assistant', content: 'Checking the files.', timestamp: (now + 700) / 1000 }] })
+      gateway.onEvent({ type: 'message.complete', session_id: 'runtime-a', seq: 4, payload: { text: 'Checking the files.' } })
+      await vi.waitFor(() => expect(state.messages.some(message => message.rowId === 3)).toBe(true))
+      expect(state.messages.find(message => message.rowId === 3)?.timestamp).toBe((now + 700) / 1000)
+      expect(state.messages.find(message => message.rowId === 1)?.timestamp).toBeUndefined()
+    } finally { clock.mockRestore(); chat.dispose() }
+  })
+
+  it.each(['reasoning.delta', 'message.delta', 'message.interim'])('timestamps an assistant first received through %s without a start event', async type => {
+    const { chat, state, gateway } = setup('a')
+    await chat.start('work')
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      gateway.onEvent({ type, session_id: 'runtime-a', seq: 1, payload: { text: 'New live content' } })
+      expect(state.messages.filter(message => message.role === 'assistant').every(message => message.timestamp === now / 1000)).toBe(true)
+      expect(state.messages.some(message => message.role === 'assistant')).toBe(true)
+    } finally { clock.mockRestore(); chat.dispose() }
+  })
+
   it('reconciles a local prompt echo without adding another bubble or losing image previews', async () => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')
@@ -231,6 +275,7 @@ describe('chat recovery and session ownership', () => {
     vi.mocked(gateway.request).mockImplementation((method, params, timeout) => method === 'session.steer' ? Promise.resolve({ status: 'queued' }) : ordinary(method, params, timeout))
     state.running = true
     state.draft = 'Check the logs first'
+    const beforeSteer = Date.now() / 1000
     expect(chat.canSend()).toBe(false)
     expect(chat.canSteer()).toBe(true)
     await chat.steer()
@@ -239,6 +284,8 @@ describe('chat recovery and session ownership', () => {
     expect(state.running).toBe(true)
     expect(state.draft).toBe('')
     expect(state.messages.at(-1)).toMatchObject({ role: 'user', kind: 'steer', text: 'Check the logs first' })
+    expect(state.messages.at(-1)?.timestamp).toBeGreaterThanOrEqual(beforeSteer)
+    expect(state.messages.at(-1)?.timestamp).toBeLessThanOrEqual(Date.now() / 1000)
     chat.dispose()
   })
   it('retains rejected steering and never falls back to another prompt', async () => {

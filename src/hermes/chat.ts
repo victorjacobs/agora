@@ -1178,7 +1178,7 @@ export class ChatClient {
       }
       if (generation !== this.selectionGeneration) throw new Error('Chat changed before the message was sent.')
       this.state.running = true
-      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: display, ...(images.length ? { images: images.map(image => image.dataUrl) } : {}) })
+      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: display, timestamp: Date.now() / 1000, ...(images.length ? { images: images.map(image => image.dataUrl) } : {}) })
       submitted = true
       const result = await this.gateway.request<{ status?: string }>('prompt.submit', { session_id: runtime, profile, text })
       if (this.options.isolated && result?.status !== 'streaming') throw new ConnectionLost()
@@ -1227,6 +1227,7 @@ export class ChatClient {
     const selected = this.state.selected, runtime = this.state.runtime, profile = this.state.profile
     const generation = this.selectionGeneration
     const draft = this.state.draft, text = draft.trim()
+    const timestamp = Date.now() / 1000
     this.state.sending = true
     this.state.error = ''
     try {
@@ -1238,7 +1239,7 @@ export class ChatClient {
       if (this.drafts.get(selected) === draft) this.drafts.set(selected, '')
       if (this.state.selected === selected && this.state.profile === profile && this.state.draft === draft) this.state.draft = ''
       if (generation !== this.selectionGeneration) return
-      this.state.messages.push({ key: `steer-${crypto.randomUUID()}`, role: 'user', kind: 'steer', text })
+      this.state.messages.push({ key: `steer-${crypto.randomUUID()}`, role: 'user', kind: 'steer', text, timestamp })
       this.state.activity = 'Steer accepted by Hermes.'
     } catch (error) {
       if (error instanceof ConnectionLost) {
@@ -1460,6 +1461,7 @@ export class ChatClient {
         optimistic.rowId = prompt.rowId
         optimistic.kind = prompt.kind
         optimistic.metadata = prompt.metadata
+        if (prompt.timestamp !== undefined) optimistic.timestamp = prompt.timestamp
       } else this.state.messages.splice(index, 0, prompt)
     } catch (error) {
       if (!this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration && revision === this.promptSyncRevision && !this.handleAuth(error)) {
@@ -1514,7 +1516,7 @@ export class ChatClient {
         this.state.activity = ''
         this.state.running = true
         if (message?.role !== 'assistant' || !complete && message.text.trim()) {
-          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
           this.state.messages.push(message)
           message = this.state.messages.at(-1)!
         }
@@ -1531,7 +1533,7 @@ export class ChatClient {
         const previous = this.state.messages.at(-1)
         const optimistic = previous?.role === 'user' && previous.rowId === undefined ? previous : undefined
         this.state.running = true
-        const anchor: Message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+        const anchor: Message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
         this.state.messages.push(anchor)
         void this.syncTurnPrompt(anchor, optimistic)
         break
@@ -1541,7 +1543,7 @@ export class ChatClient {
         this.clearCompression()
         let message = this.state.messages.at(-1)
         if (message?.role !== 'assistant') {
-          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
           this.state.messages.push(message)
           message = this.state.messages.at(-1)!
         }
@@ -1572,9 +1574,9 @@ export class ChatClient {
         finishReasoning(this.state.messages)
         this.clearCompression()
         if (!payload.already_streamed && typeof payload.text === 'string') {
-          this.state.messages.push({ key: `interim-${crypto.randomUUID()}`, role: 'assistant', text: payload.text })
+          this.state.messages.push({ key: `interim-${crypto.randomUUID()}`, role: 'assistant', text: payload.text, timestamp: Date.now() / 1000 })
         }
-        this.state.messages.push({ key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' })
+        this.state.messages.push({ key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 })
         break
       case 'tool.start':
       case 'tool.complete': {
