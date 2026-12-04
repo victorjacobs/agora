@@ -131,13 +131,30 @@ try {
   async function capture(page, name) {
     await page.evaluate(() => document.fonts.ready)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, 'No page overflow')
+    let messageIndent
+    if (name.endsWith('classic-completed-collapsed')) {
+      messageIndent = await page.locator('main > .chat-surface .message.assistant.separate-author').first().evaluate(message => {
+        const author = message.querySelector('.message-author').getBoundingClientRect()
+        const paragraphs = message.querySelectorAll(':scope > .message-block > .markdown > p')
+        const range = document.createRange(); range.selectNodeContents(paragraphs[0])
+        const lines = [...range.getClientRects()]
+        const inline = message.parentElement.querySelector('.message.assistant:not(.separate-author)')
+        const inlineAuthor = inline.querySelector('.message-author').getBoundingClientRect()
+        range.selectNodeContents(inline.querySelector('.markdown > p'))
+        return { firstLine: lines[0].left - author.left, continuation: lines[1] ? lines[1].left - author.left : null, followingParagraph: paragraphs[1].getBoundingClientRect().left - author.left, inlineGap: range.getClientRects()[0].left - inlineAuthor.right }
+      })
+      assert.ok(Math.abs(messageIndent.firstLine) < 0.5, 'First line aligns with the author')
+      assert.ok(Math.abs(messageIndent.followingParagraph - 6) < 0.5, 'Following paragraphs have a 6px inset')
+      assert.ok(Math.abs(messageIndent.inlineGap - 8) < 0.5, 'Compact author-to-text gap stays unchanged')
+      if (page.viewportSize().width <= 760) assert.ok(messageIndent.continuation !== null && Math.abs(messageIndent.continuation - 6) < 0.5, 'Wrapped lines have a 6px inset')
+    }
     const path = resolve(output, `${name}.png`); await page.screenshot({ path, animations: 'disabled' })
     const bytes = await (await import('node:fs/promises')).readFile(path)
     const composers = await page.locator('.chat-surface:visible').evaluateAll(surfaces => surfaces.map(surface => {
       const form = surface.querySelector('.composer'), input = surface.querySelector('textarea'), last = surface.querySelector('.message:last-of-type')
       return { id: input?.id, height: form?.getBoundingClientRect().height, messageGap: form && last ? form.getBoundingClientRect().top - last.getBoundingClientRect().bottom : null, modelControls: surface.querySelectorAll('select[aria-label="Model"], select[aria-label="Reasoning effort"]').length }
     }))
-    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers })
+    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers, messageIndent })
   }
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(desktop)
