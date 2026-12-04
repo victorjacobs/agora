@@ -8,8 +8,10 @@ that existing turn. The expanded ordered log uses lightweight expandable rows;
 reasoning uses the existing sanitized Markdown renderer. No transcript grouping,
 runtime, history or schema changes are involved. Only the latest assistant turn
 can display live activity; approvals, questions and actionable errors remain
-outside the log. Substantial/rich assistant turns put the author on its own line;
-simple replies retain the compact inline author. Disclosure choices survive live
+outside the log. Paragraph-led replies keep the author and first sentence inline,
+including long and tool-heavy turns; wrapped lines and later paragraphs have a
+6px inset. Non-prose openings retain their natural block layout. Usernames are
+green in light/dark themes; Hermes stays blue. Disclosure choices survive live
 completion/history-key replacement within the same known user/notification
 boundary, without storing transcript content in browser storage.
 

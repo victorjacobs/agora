@@ -11,11 +11,11 @@ const completionNotice = computed(() => props.turn.blocks.every(block => block.k
 defineEmits<{ imageLoad: []; activityToggle: [open: boolean] }>()
 const hasActivity = computed(() => props.turn.role === 'assistant' && (props.running || props.turn.blocks.some(block => block.kind === 'tools' || block.message.reasoning?.text)))
 const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind === 'tools' ? block.messages.some(tool => generatedImage(tool.text, tool.name)) : block.message.text.trim() || block.message.images?.length || block.message.kind))
-const separateAuthor = computed(() => props.turn.role === 'assistant' && (hasActivity.value || props.turn.blocks.some(block => block.kind === 'text' && (block.message.text.length > 280 || /\n\s*\n|^\s*(?:[#>*]|```|[-+] |\d+\. )|!\[|^\s*(?:MEDIA:|::preview|\|)|^ {4}\S/m.test(block.message.text)))))
+
 </script>
 
 <template>
-  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice, 'separate-author': separateAuthor }]" :aria-label="author || undefined">
+  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice }]" :aria-label="author || undefined">
     <div v-if="author" class="message-author">{{ author }}</div>
     <div v-for="block in bodyBlocks" :key="block.key" class="message-block">
       <div v-if="block.kind === 'text' && block.message.images?.length" class="user-images"><MarkdownMessage v-for="(source, index) in block.message.images" :key="index" :profile="profile" :text="`![Attached image](<${source}>)`" @image-load="$emit('imageLoad')" /></div>

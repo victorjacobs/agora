@@ -758,7 +758,7 @@ describe('chat interface', () => {
     expect(logs[0]!.querySelector('[role=status]')).toBeNull()
     expect(logs[1]!.querySelector('summary')!.textContent).toContain('Thinking…')
     expect(host.querySelector('.thinking-trace, .tool-group:not(.task-result)')).toBeNull()
-    expect(turns[0]!.classList.contains('separate-author')).toBe(true)
+    expect(turns[0]!.classList.contains('separate-author')).toBe(false)
     expect([...turns[0]!.querySelectorAll('.message-block > .markdown')].map(node => node.textContent?.trim())).toEqual(['I’ll inspect the release notes.', 'The notes match. Checking tests next.', 'The release is ready.'])
     logs[0]!.querySelector('summary')!.click()
     expect([...logs[0]!.querySelectorAll('.activity-entry > summary')].map(node => node.textContent)).toEqual(['Reasoning', 'read_fileCompleted · 0.3s', 'Reasoning', 'terminalCompleted · 1.2s'])

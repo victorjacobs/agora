@@ -17,6 +17,7 @@
   --selected-border: #c5cff4;
   --panel: #f0f2f8;
   --user: #e5eafa;
+  --user-name: #24734b;
   --heading: #22283b;
   --code: #eef1f7;
   --inline-code: #e6eaf3;
@@ -55,6 +56,7 @@
     --selected-border: #465786;
     --panel: #202636;
     --user: #2d385b;
+    --user-name: #85c9a0;
     --heading: #ecf0fa;
     --code: #1b2030;
     --inline-code: #2a3246;
