@@ -62,7 +62,7 @@ h1 { font-size: 17px; font-weight: 550; margin: 0; overflow: hidden; text-overfl
 .message.user { width: 100%; max-width: none; padding: 0; }
 .message-author { font-size: inherit; font-weight: 700; font-synthesis: weight; color: var(--text); margin-bottom: 2px; overflow-wrap: anywhere; }
 .message.assistant > .message-author { color: var(--link); }
-.message:has(> .message-author + .message-block > .markdown:first-child > p:first-child) > .message-author { float: left; max-width: 100%; margin: 0 8px 0 0; }
+.message:not(.separate-author):has(> .message-author + .message-block > .markdown:first-child > p:first-child) > .message-author { float: left; max-width: 100%; margin: 0 8px 0 0; }
 .message .markdown p:not(:last-child) { margin-bottom: .5rem; }
 .message.assistant { width: 100%; margin-right: auto; }
 .message-kind { font-size: 10px; font-weight: normal; }

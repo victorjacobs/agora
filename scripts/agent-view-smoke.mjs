@@ -14,6 +14,15 @@ const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
 const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
 const errors = [], calls = [], captures = []
 const now = Date.now()
+const workRounds = [
+  { role: 'assistant', content: 'I’ll compare the notes with the project files, then check the tests.', reasoning: 'Start with the documented scope and compare it with the source files.' },
+  { role: 'tool', name: 'read_file', content: 'Release notes: smaller chat controls; unchanged session handling.' },
+  { role: 'assistant', content: 'The notes match the implementation. I’m checking the test coverage next.', reasoning: 'The source agrees with the notes. Check the regression cases before reporting the result.' },
+  { role: 'tool', name: 'terminal', content: 'Fixture regression suite: 24 tests passed.' },
+  { role: 'assistant', content: 'The regression checks passed. One last pass over the changed files.', reasoning: 'Check the final diff for unrelated edits and whitespace errors.' },
+  { role: 'tool', name: 'terminal', content: 'Fixture diff check: no whitespace errors; 3 files changed.' },
+]
+const withWork = (messages, followup = false) => [messages[0], ...workRounds, messages[1], ...(followup ? [{ role: 'user', content: 'Should I publish it now?' }, { role: 'assistant', content: 'Not yet. Review the changes first.' }] : [])].map((row, index) => ({ ...row, id: index + 1 }))
 const rows = new Map([
   ['main', { title: 'Main', messages: [{ id: 1, role: 'user', content: 'An ordinary existing classic chat.' }], running: false }],
   ['classic', { title: 'Release notes', messages: [{ id: 1, role: 'user', content: 'Keep the release checklist here.' }, { id: 2, role: 'assistant', content: 'The checklist is ready for review.' }], running: false }],
@@ -21,6 +30,18 @@ const rows = new Map([
   ['backup', { title: 'Backup check', messages: [{ id: 1, role: 'user', content: 'Check the backup and find out why the photos folder took so long.' }, { id: 2, role: 'assistant', content: 'Reading the backup log and comparing transfer times for the photos folder…' }], running: true }],
   ['dinner', { title: 'Dinner ideas', messages: [{ id: 1, role: 'user', content: 'What can I make with chickpeas, spinach, and a tin of tomatoes?' }, { id: 2, role: 'assistant', content: 'A quick chickpea and spinach stew. Fry garlic and cumin, add tomatoes and chickpeas, then wilt the spinach.' }], running: false }],
 ])
+for (const id of ['classic', 'linux']) rows.get(id).messages = withWork(rows.get(id).messages, id === 'classic')
+rows.get('linux').messages = rows.get('linux').messages.map((row, index) => {
+  const linuxWork = {
+    1: { content: 'I’ll compare the desktop environments and release dates for a few period picks.', reasoning: 'Choose releases with distinct early-2000s desktops, not three near-identical options.' },
+    2: { name: 'web_search', content: 'Fictional release archive: Slackware 10.2, Ubuntu 6.06, Mandrake 10.1.' },
+    3: { content: 'These give you both KDE 3 and GNOME 2. Checking the installation notes.', reasoning: 'Check the setup notes and compatibility limits for old virtual machines.' },
+    4: { name: 'read_file', content: 'Fictional installation notes: use an isolated virtual machine.' },
+    5: { content: 'Use an isolated VM for these; the old packages should stay offline.', reasoning: 'Keep the safety caveat next to the recommendations.' },
+    6: { name: 'web_search', content: 'Fictional archive check: all three releases are archived.' },
+  }
+  return { ...row, ...linuxWork[index] }
+})
 let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 const owners = new Map()
@@ -125,7 +146,53 @@ try {
   await page.getByText('The checklist is ready for review.', { exact: true }).waitFor()
   await page.locator('#prompt').fill('Classic draft stays here')
   assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 0)
-  await capture(page, 'desktop-classic-off')
+  const classicLog = page.locator('main > .chat-surface .turn-activity')
+  assert.equal(await classicLog.count(), 1)
+  assert.equal(await classicLog.evaluate(log => log.open), false)
+  assert.equal(await classicLog.locator(':scope > summary').innerText(), 'Activity · 3 tool calls')
+  assert.equal(await classicLog.locator('.activity-entry').count(), 6)
+  assert.deepEqual(await classicLog.locator('.activity-entry > summary > span:first-child').allTextContents(), ['Reasoning', 'read_file', 'Reasoning', 'terminal', 'Reasoning', 'terminal'])
+  assert.equal(await page.locator('.thinking-trace, .tool-group:not(.task-result)').count(), 0)
+  const chromeFootprint = await classicLog.evaluate(log => ({ disclosures: 1, collapsedHeight: log.getBoundingClientRect().height, marginTop: getComputedStyle(log).marginTop }))
+  await capture(page, 'desktop-classic-completed-collapsed')
+  await classicLog.locator(':scope > summary').click()
+  await classicLog.locator('.activity-entry > summary').first().click()
+  await capture(page, 'desktop-classic-completed-expanded')
+  await classicLog.locator(':scope > summary').click()
+  const authorLayout = await page.locator('main > .chat-surface .message.assistant').evaluateAll(turns => turns.map(turn => ({ separate: turn.classList.contains('separate-author'), float: getComputedStyle(turn.querySelector('.message-author')).float })))
+  assert.deepEqual(authorLayout, [{ separate: true, float: 'none' }, { separate: false, float: 'left' }])
+  await page.locator('#prompt').fill('Recheck the fictional release')
+  await page.locator('main > .chat-surface .send').click()
+  event('classic', 'message.start')
+  event('classic', 'reasoning.delta', { text: 'Compare the current notes with the checked version.' })
+  event('classic', 'message.interim', { text: 'The notes are unchanged. Re-running the checks.' })
+  event('classic', 'tool.start', { tool_id: 'recheck-read', name: 'read_file', context: 'release-notes.md', args: { path: 'release-notes.md' } })
+  const liveLog = page.locator('main > .chat-surface .turn-activity').last()
+  await liveLog.locator(':scope > summary').filter({ hasText: 'Running read_file' }).waitFor()
+  await liveLog.locator(':scope > summary').click()
+  event('classic', 'tool.complete', { tool_id: 'recheck-read', name: 'read_file', result: 'Unchanged release notes.', duration_s: 0.2, summary: 'Read notes' })
+  event('classic', 'reasoning.delta', { text: 'Re-run the same suite to verify the result is repeatable.' })
+  event('classic', 'tool.start', { tool_id: 'recheck-tests', name: 'terminal', context: 'npm test — release checks', args: { command: 'npm test' } })
+  await liveLog.locator(':scope > summary').filter({ hasText: 'Running terminal · npm test — release checks' }).waitFor()
+  assert.equal(await liveLog.evaluate(log => log.open), true)
+  assert.equal(await page.locator('.turn-activity [role=status]').count(), 1, 'Historical logs never become live')
+  await liveLog.locator('.activity-entry > summary').last().click()
+  await capture(page, 'desktop-classic-active-operation')
+  event('classic', 'tool.complete', { tool_id: 'recheck-tests', name: 'terminal', result: '24 tests passed.', duration_s: 1.4, summary: 'Checks passed' })
+  const classic = rows.get('classic')
+  classic.messages.push(
+    { role: 'assistant', content: 'The notes are unchanged. Re-running the checks.', reasoning: 'Compare the current notes with the checked version.' },
+    { role: 'tool', name: 'read_file', content: 'Unchanged release notes.' },
+    { role: 'assistant', content: '', reasoning: 'Re-run the same suite to verify the result is repeatable.' },
+    { role: 'tool', name: 'terminal', content: '24 tests passed.' },
+    { role: 'assistant', content: 'The recheck passed. Nothing changed.' },
+  )
+  classic.messages = classic.messages.map((row, index) => ({ ...row, id: index + 1 })); classic.running = false
+  event('classic', 'message.complete', { text: 'The recheck passed. Nothing changed.' })
+  await page.getByText('The recheck passed. Nothing changed.', { exact: true }).waitFor()
+  assert.equal(await page.locator('.turn-activity').last().evaluate(log => log.open), true, 'Open choice survives completion/history reconciliation')
+  await page.locator('.turn-activity').last().locator(':scope > summary').click()
+  await page.locator('#prompt').fill('Classic draft stays here')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   assert.equal(await page.getByLabel('Agent view', { exact: true }).isChecked(), false)
   await page.getByLabel('Agent view', { exact: true }).check()
@@ -152,7 +219,7 @@ try {
   await page.locator('.agent-channel .send').click()
   await page.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 5)
   assert.equal(await page.locator('#agent-reply').inputValue(), 'Independent Linux reply draft')
-  const launched = calls.filter(call => call.method === 'prompt.submit')
+  const launched = calls.filter(call => call.method === 'prompt.submit' && call.params.session_id !== 'runtime-classic')
   assert.equal(launched.length, 2); assert.notEqual(launched[0].params.session_id, launched[1].params.session_id)
   assert.ok(calls.filter(call => call.method === 'session.create').every(call => call.params.close_on_disconnect === false && call.params.source === 'desktop' && call.params.idempotency_key))
   const second = launched[1].params.session_id.replace('runtime-', '')
@@ -227,10 +294,20 @@ try {
   await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Main', exact: true }).click()
   await page.getByText('An ordinary existing classic chat.', { exact: true }).waitFor()
   assert.equal(new URL(page.url()).searchParams.get('session'), 'main')
+  const light = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'light', reducedMotion: 'reduce' })
+  await fixture(light)
+  const lightPage = await light.newPage(); lightPage.on('pageerror', error => errors.push(error.message))
+  await lightPage.goto(`${origin}/?session=classic`)
+  await lightPage.locator('.turn-activity').first().waitFor()
+  await capture(lightPage, 'desktop-light-classic-completed-collapsed')
+  await light.close()
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(mobile)
   const phone = await mobile.newPage(); phone.on('pageerror', error => errors.push(error.message))
   await phone.goto(`${origin}/?session=classic`); await phone.locator('#prompt').waitFor()
+  await phone.locator('.turn-activity').first().waitFor()
+  await phone.locator('main > .chat-surface .transcript').evaluate(element => { element.scrollTop = 0 })
+  await capture(phone, 'mobile-classic-completed-collapsed')
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await phone.getByRole('button', { name: 'Settings', exact: true }).click()
   await capture(phone, 'mobile-agent-toggle-off')
   await phone.getByLabel('Agent view', { exact: true }).check(); await phone.locator('#agent-root').waitFor({ state: 'visible' })
@@ -327,6 +404,6 @@ try {
   assert.equal(await page.locator('#agent-root').inputValue(), 'Do not invent an ask for an empty stored session')
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unconfirmedCount)
   assert.deepEqual(errors, [])
-  const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], captures, errors }
+  const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))
 } finally { await browser?.close(); await server.close() }

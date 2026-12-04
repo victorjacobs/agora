@@ -222,8 +222,11 @@ Open the same local URL. This serves `dist/` without development hot reload.
 `HERMES_ENDPOINT` is read at startup, so changing the server does not require a
 new build. Changing `VITE_HERMES_PROFILE` does.
 
-Thinking appears as a collapsible item in the conversation. Open it to read the
-reasoning text or summaries Hermes provides; some providers do not expose a trace.
+Tool calls and any reasoning Hermes provides share one collapsed **Activity**
+log per assistant turn. While running, the same line shows the latest known
+operation. Open it for ordered, expandable reasoning and tool rows; progress,
+answers, images, files and previews stay in the conversation. Some providers do
+not expose reasoning.
 
 Context compression shows a pinned spinner above the message box, including when
 you run `/compress`. It clears when Hermes finishes or resumes normal work.

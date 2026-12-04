@@ -678,7 +678,7 @@ describe('chat interface', () => {
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'command-one' }), 'once')
   })
 
-  it('shows a collapsed thinking trace with a live spinner and safely readable content', async () => {
+  it('shows collapsed turn activity with live reasoning and safely readable content', async () => {
     const { host, client } = mountApp()
     client.state.running = true
     client.state.messages = [
@@ -686,13 +686,13 @@ describe('chat interface', () => {
       { key: 'reason', role: 'assistant', text: '', reasoning: { text: '**Review**\n\n<img src=x onerror=alert(1)>\n\n[unsafe](javascript:alert(1))', active: true } },
     ]
     await nextTick()
-    const trace = host.querySelector<HTMLDetailsElement>('.thinking-trace')!
+    const trace = host.querySelector<HTMLDetailsElement>('.turn-activity')!
     expect(trace.open).toBe(false)
     expect(trace.querySelector('summary')?.textContent).toContain('Thinking…')
     expect(trace.querySelector('.session-indicator')).not.toBeNull()
     trace.querySelector('summary')!.click()
     expect(trace.open).toBe(true)
-    expect(trace.querySelector('.trace-text')?.textContent).toContain('<img src=x')
+    expect(trace.querySelector('.activity-reasoning')?.textContent).toContain('<img src=x')
     expect(trace.querySelector('strong')?.textContent).toBe('Review')
     expect(trace.querySelector('a[href^="javascript:"]')).toBeNull()
     expect(trace.querySelector('img')).toBeNull()
@@ -709,7 +709,87 @@ describe('chat interface', () => {
     expect(host.querySelector('.message.assistant .message-block > .markdown')?.closest('details')).toBeNull()
   })
 
-  it('shows running calls and their details in the expandable tool group', async () => {
+  it('retains the activity disclosure choice when completion replaces live row keys', async () => {
+    const { host, client } = mountApp()
+    client.state.running = true
+    client.state.messages = [
+      { key: 'user', rowId: 1, role: 'user', text: 'Check the fixture' },
+      { key: 'live', role: 'assistant', text: 'Checking.', reasoning: { text: 'Reviewing the fixture', active: true } },
+    ]
+    await nextTick()
+    host.querySelector<HTMLDetailsElement>('.turn-activity')!.querySelector('summary')!.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    client.state.running = false
+    client.state.messages = [
+      { key: 'row-1', rowId: 1, role: 'user', text: 'Check the fixture' },
+      { key: 'row-2', rowId: 2, role: 'assistant', text: 'Done.', reasoning: { text: 'Reviewing the fixture', active: false } },
+    ]
+    await nextTick()
+    const log = host.querySelector<HTMLDetailsElement>('.turn-activity')!
+    expect(log.open).toBe(true)
+    log.querySelector('summary')!.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(log.open).toBe(false)
+    client.state.messages.push({ key: 'new-user', rowId: 3, role: 'user', text: 'Check the fixture' }, { key: 'new-live', role: 'assistant', text: '', reasoning: { text: 'A new turn', active: true } })
+    client.state.running = true
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLDetailsElement>('.turn-activity')].map(log => log.open)).toEqual([false, false])
+  })
+
+  it('keeps ordered activity separate from prose and never makes history live', async () => {
+    const { host, client } = mountApp()
+    client.state.messages = [
+      { key: 'u1', role: 'user', text: 'Review the fictional release' },
+      { key: 'a1', role: 'assistant', text: 'I’ll inspect the release notes.', reasoning: { text: 'First reasoning', active: true } },
+      { key: 't1', role: 'tool', name: 'read_file', text: 'error is a literal example, not a failure', tool: { id: 'one', status: 'completed', duration: 0.3, args: 'notes.md', summary: 'Read notes' } },
+      { key: 'a2', role: 'assistant', text: 'The notes match. Checking tests next.', reasoning: { text: 'Second reasoning', active: false } },
+      { key: 't2', role: 'tool', name: 'terminal', text: '12 passed', tool: { id: 'two', status: 'completed', duration: 1.2 } },
+      { key: 'a3', role: 'assistant', text: 'The release is ready.' },
+      { key: 'u2', role: 'user', text: 'Anything else?' },
+      { key: 'a4', role: 'assistant', text: '', reasoning: { text: 'Current reasoning', active: true } },
+    ]
+    client.state.running = true
+    await nextTick()
+    const turns = host.querySelectorAll('.message.assistant')
+    const logs = host.querySelectorAll<HTMLDetailsElement>('.turn-activity')
+    expect(logs).toHaveLength(2)
+    expect(logs[0]!.open).toBe(false)
+    expect(logs[0]!.querySelector('summary')!.textContent).toBe('Activity · 2 tool calls')
+    expect(logs[0]!.querySelector('[role=status]')).toBeNull()
+    expect(logs[1]!.querySelector('summary')!.textContent).toContain('Thinking…')
+    expect(host.querySelector('.thinking-trace, .tool-group:not(.task-result)')).toBeNull()
+    expect(turns[0]!.classList.contains('separate-author')).toBe(true)
+    expect([...turns[0]!.querySelectorAll('.message-block > .markdown')].map(node => node.textContent?.trim())).toEqual(['I’ll inspect the release notes.', 'The notes match. Checking tests next.', 'The release is ready.'])
+    logs[0]!.querySelector('summary')!.click()
+    expect([...logs[0]!.querySelectorAll('.activity-entry > summary')].map(node => node.textContent)).toEqual(['Reasoning', 'read_fileCompleted · 0.3s', 'Reasoning', 'terminalCompleted · 1.2s'])
+    expect(logs[0]!.textContent).toContain('First reasoning')
+    expect(logs[0]!.textContent).toContain('Second reasoning')
+    expect(logs[0]!.textContent).toContain('notes.md')
+    expect(logs[0]!.textContent).toContain('Read notes')
+    logs[0]!.querySelector('summary')!.click()
+    expect(logs[0]!.open).toBe(false)
+    logs[0]!.querySelector('summary')!.click()
+    expect(logs[0]!.open).toBe(true)
+    client.state.running = false
+    client.state.messages[7]!.text = 'No.'
+    await nextTick()
+    expect(logs[0]!.open).toBe(true)
+    expect(logs[1]!.querySelector('summary')!.textContent).toBe('Activity')
+    expect(host.querySelector('.turn-activity [role=status]')).toBeNull()
+    expect(host.querySelector('.command-approval')).toBeNull()
+    client.state.error = 'Fictional request failed. Retry explicitly.'
+    client.state.approvals = [{ request_id: 'visible-approval', command: 'publish fixture', choices: ['once', 'deny'] }]
+    client.state.requests = [{ id: 'visible-question', method: 'clarify', params: { questions: [{ qid: 'fixture', question: 'Which fixture should I use?', choices: ['A', 'B'] }] } }]
+    await nextTick()
+    expect(host.querySelector('.command-approval')?.closest('.turn-activity')).toBeNull()
+    expect(host.querySelector('.command-approval')?.textContent).toContain('publish fixture')
+    expect(host.querySelector('.request-card')?.closest('.turn-activity')).toBeNull()
+    expect(host.querySelector('.request-card')?.textContent).toContain('Which fixture should I use?')
+    expect(host.textContent).toContain('Fictional request failed. Retry explicitly.')
+    expect(host.querySelector('.turn-activity')?.textContent).not.toContain('Fictional request failed')
+  })
+
+  it('shows the current operation in a single expandable activity log', async () => {
     const { host, client } = mountApp()
     client.state.running = true
     client.state.messages = [
@@ -718,15 +798,13 @@ describe('chat interface', () => {
       { key: 'second', role: 'tool', name: 'terminal', text: '', tool: { id: 'two', status: 'running', context: 'npm test <img src=x>', args: '{"command":"npm test"}' } },
     ]
     await nextTick()
-    const group = host.querySelector<HTMLDetailsElement>('.tool-group')!
-    expect(group.querySelector('summary')?.textContent).toContain('2 tool calls')
-    expect(group.querySelector('summary')?.textContent).toContain('1 running')
+    const group = host.querySelector<HTMLDetailsElement>('.turn-activity')!
+    expect(group.querySelector('summary')?.textContent).toContain('Running terminal')
     expect(group.querySelector('summary')?.textContent).toContain('terminal · npm test')
     expect(group.querySelector('.tool-spinner')).not.toBeNull()
     expect(group.querySelector('img')).toBeNull()
     expect(host.querySelector('.thinking')).toBeNull()
-    expect(host.querySelector('.activity .pulse')).not.toBeNull()
-    expect(host.querySelector('.activity')?.textContent).toContain('Working…')
+    expect(host.querySelector('.activity')).toBeNull()
     group.open = true
     expect(group.querySelector('.tool-arguments pre')?.textContent).toContain('npm test')
     expect(group.textContent).toContain('Waiting for output…')
@@ -734,10 +812,10 @@ describe('chat interface', () => {
     client.state.messages[2]!.text = 'Tests passed'
     await nextTick()
     expect(group.open).toBe(true)
-    expect(group.querySelector('.tool-spinner')).toBeNull()
+    expect(group.querySelector('summary')?.textContent).toContain('Working…')
     expect(group.textContent).toContain('Tests passed')
     expect(group.textContent).toContain('Completed · 0.2s')
-    expect(host.querySelector('.activity .pulse')).not.toBeNull()
+    expect(host.querySelector('.activity')).toBeNull()
     client.state.running = false
     await nextTick()
     expect(host.querySelector('.activity')).toBeNull()
@@ -923,8 +1001,9 @@ describe('chat interface', () => {
     const { host, client } = mountApp()
     client.state.messages = [{ key: 'image-tool', role: 'tool', name: 'image_generate', text: JSON.stringify({ success: true, image: '/home/hermes/images/cat.png' }) }]
     await vi.waitFor(() => expect(host.querySelector('.markdown img')?.getAttribute('src')).toBe('data:image/png;base64,aGVsbG8='))
-    expect(host.querySelector('details')?.open).toBe(false)
-    expect(host.querySelector('details img')).toBeNull()
+    expect(host.querySelector<HTMLDetailsElement>('.turn-activity')?.open).toBe(false)
+    expect(host.querySelector('.turn-activity img')).toBeNull()
+    expect(host.querySelector('.markdown img')?.closest('.turn-activity')).toBeNull()
     client.state.messages.push({ key: 'reply', role: 'assistant', text: 'Here is the image.' })
     await nextTick()
     expect(host.querySelector('.markdown img')).not.toBeNull()
@@ -955,6 +1034,7 @@ describe('chat interface', () => {
     const link = () => host.querySelector<HTMLAnchorElement>('.message.assistant .media-file a')!
     expect(link().getAttribute('href')).toBe('/api/fs/download?path=%2Fworkspace%2Fproof.pdf&profile=work')
     expect(link().download).toBe('proof.pdf')
+    expect(link().closest('.turn-activity')).toBeNull()
     expect(host.querySelector('.media-file')?.textContent).toContain('proof.pdf')
     expect(host.querySelector('.message.assistant')?.textContent).not.toContain('MEDIA:')
     client.state.profile = 'personal'
@@ -963,6 +1043,7 @@ describe('chat interface', () => {
     client.state.messages = historyMessages({ session_id: 'stored', pagination: { offset: 0, limit: 50, returned: 1 }, messages: [{ id: 1, role: 'assistant', content: text }] })
     await nextTick()
     expect(link().download).toBe('proof.pdf')
+    expect(link().closest('.turn-activity')).toBeNull()
     expect(new URL(link().href).searchParams.get('profile')).toBe('personal')
     expect(request).not.toHaveBeenCalled()
   })

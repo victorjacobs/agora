@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, reactive, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatClient, ChatState } from './hermes/chat'
 import { conversationTimeline } from './hermes/transcript'
 import { taskRunning } from './hermes/tasks'
@@ -26,6 +26,25 @@ const following = ref(true)
 const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
 const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, showingThinking.value))
+const activeTurnKey = computed(() => {
+  const latest = displayedItems.value.at(-1)
+  return props.state.running && latest?.kind === 'turn' && latest.turn.role === 'assistant' ? latest.key : undefined
+})
+const activityChoices = reactive(new Map<string, boolean>())
+watch(() => [props.state.selected, props.state.profile], () => activityChoices.clear(), { flush: 'sync' })
+// Completion reloads history with durable row keys; keep only a proven same-boundary choice.
+watch(displayedItems, (items, previous) => {
+  const latest = items.at(-1), prior = previous.at(-1)
+  if (latest?.kind !== 'turn' || latest.turn.role !== 'assistant' || prior?.kind !== 'turn' || prior.turn.role !== 'assistant' || latest.key === prior.key || !activityChoices.has(prior.key)) return
+  const boundary = (rows: typeof items) => rows.findLast(row => row.kind === 'turn' && row.turn.role !== 'assistant')
+  const nextBoundary = boundary(items), oldBoundary = boundary(previous)
+  if (nextBoundary?.kind !== 'turn' || oldBoundary?.kind !== 'turn') return
+  const next = nextBoundary.turn.blocks[0], old = oldBoundary.turn.blocks[0]
+  if (next?.kind === 'text' && old?.kind === 'text' && (next.key === old.key || next.message.rowId !== undefined && next.message.rowId === old.message.rowId)) {
+    activityChoices.set(latest.key, activityChoices.get(prior.key)!)
+    activityChoices.delete(prior.key)
+  }
+})
 const runningTasks = computed(() => props.state.tasks.filter(taskRunning))
 const activeProcesses = computed(() => props.state.processes.filter(process => process.status !== 'exited'))
 const displayedRequests = computed(() => props.state.requests)
@@ -72,10 +91,10 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
             <p>Bring a wild idea, a stubborn bug, or that thing you’ve been putting off.</p>
           </div>
           <template v-for="item in displayedItems" :key="item.key">
-            <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :user-name="userName" :profile="state.profile" :thinking="showingThinking" @image-load="scrollToLatest(false)" />
+            <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :user-name="userName" :profile="state.profile" :thinking="showingThinking && item.key === activeTurnKey" :running="item.key === activeTurnKey" :status="state.activity" :activity-open="activityChoices.get(item.key) || false" @activity-toggle="activityChoices.set(item.key, $event)" @image-load="scrollToLatest(false)" />
             <BackgroundTasks v-else :tasks="item.tasks" error="" :connected="true" />
           </template>
-          <div v-if="!state.compressing && (state.activity || state.running || displayedRequests.length || displayedApprovals.length)" class="activity" role="status"><span v-if="state.running" class="pulse" aria-hidden="true"></span>{{ displayedRequests.length || displayedApprovals.length ? 'Waiting for your approval or input' : state.activity || 'Working…' }}</div>
+          <div v-if="!state.compressing && ((!activeTurnKey && (state.activity || state.running)) || displayedRequests.length || displayedApprovals.length)" class="activity" role="status"><span v-if="state.running" class="pulse" aria-hidden="true"></span>{{ displayedRequests.length || displayedApprovals.length ? 'Waiting for your approval or input' : state.activity || 'Working…' }}</div>
           <p v-if="state.taskError && !runningTasks.length" class="muted task-status-error" role="status">{{ state.taskError }}</p>
           <RequestCard v-for="request in displayedRequests" :key="request.id" :request="request" :disabled="actionsDisabled" :dashboard-url="state.endpoint || '/'" @answer="chat.answer(request, $event)" />
           <template v-for="approval in displayedApprovals" :key="approval.request_id || 'pending'">

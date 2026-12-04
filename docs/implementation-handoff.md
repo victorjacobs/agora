@@ -1,5 +1,24 @@
 # Implementation handoff
 
+## Assistant turn activity
+
+`ConversationTurn` keeps meaningful prose and generated images in transcript order,
+with one collapsed `TurnActivity` disclosure for all tool calls and reasoning in
+that existing turn. The expanded ordered log uses lightweight expandable rows;
+reasoning uses the existing sanitized Markdown renderer. No transcript grouping,
+runtime, history or schema changes are involved. Only the latest assistant turn
+can display live activity; approvals, questions and actionable errors remain
+outside the log. Substantial/rich assistant turns put the author on its own line;
+simple replies retain the compact inline author. Disclosure choices survive live
+completion/history-key replacement within the same known user/notification
+boundary, without storing transcript content in browser storage.
+
+`tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
+historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes
+fictional multi-round reasoning/tool fixtures in classic chat and the shared Agent
+thread, desktop collapsed/expanded/running captures and mobile completed captures.
+It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
+
 ## Experimental Agent view
 
 See [experimental-agent-view.md](experimental-agent-view.md) for the approved

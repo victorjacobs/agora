@@ -2,50 +2,27 @@
 import { computed } from 'vue'
 import type { ConversationTurn } from './hermes/transcript'
 import MarkdownMessage from './MarkdownMessage.vue'
-import ThinkingTrace from './ThinkingTrace.vue'
+import TurnActivity from './TurnActivity.vue'
 import { generatedImage } from './hermes/media'
-import type { Message } from './hermes/types'
 
-const props = defineProps<{ turn: ConversationTurn; thinking: boolean; profile?: string; userName?: string }>()
+const props = defineProps<{ turn: ConversationTurn; thinking: boolean; running?: boolean; status?: string; activityOpen?: boolean; profile?: string; userName?: string }>()
 const author = computed(() => props.turn.role === 'user' ? props.userName || 'You' : props.turn.role === 'assistant' ? 'Hermes' : '')
 const completionNotice = computed(() => props.turn.blocks.every(block => block.kind === 'text' && ['async_delegation_complete', 'process_complete'].includes(block.message.kind || '')))
-defineEmits<{ imageLoad: [] }>()
-function runningTools(messages: Message[]) { return messages.filter(message => message.tool?.status === 'running') }
-function toolContext(messages: Message[]) {
-  const tool = runningTools(messages).at(-1)
-  return tool ? [tool.name, tool.tool?.context].filter(Boolean).join(' · ') : [...new Set(messages.map(message => message.name).filter(Boolean))].join(', ')
-}
+defineEmits<{ imageLoad: []; activityToggle: [open: boolean] }>()
+const hasActivity = computed(() => props.turn.role === 'assistant' && (props.running || props.turn.blocks.some(block => block.kind === 'tools' || block.message.reasoning?.text)))
+const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind === 'tools' ? block.messages.some(tool => generatedImage(tool.text, tool.name)) : block.message.text.trim() || block.message.images?.length || block.message.kind))
+const separateAuthor = computed(() => props.turn.role === 'assistant' && (hasActivity.value || props.turn.blocks.some(block => block.kind === 'text' && (block.message.text.length > 280 || /\n\s*\n|^\s*(?:[#>*]|```|[-+] |\d+\. )|!\[|^\s*(?:MEDIA:|::preview|\|)|^ {4}\S/m.test(block.message.text)))))
 </script>
 
 <template>
-  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice }]" :aria-label="author || undefined">
+  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice, 'separate-author': separateAuthor }]" :aria-label="author || undefined">
     <div v-if="author" class="message-author">{{ author }}</div>
-    <div v-for="block in turn.blocks" :key="block.key" class="message-block">
+    <div v-for="block in bodyBlocks" :key="block.key" class="message-block">
       <div v-if="block.kind === 'text' && block.message.images?.length" class="user-images"><MarkdownMessage v-for="(source, index) in block.message.images" :key="index" :profile="profile" :text="`![Attached image](<${source}>)`" @image-load="$emit('imageLoad')" /></div>
-      <ThinkingTrace v-if="block.kind === 'text' && (block.message.reasoning?.text || turn.role === 'assistant' && !block.message.text.trim() && thinking)" :text="block.message.reasoning?.text || ''" :active="block.message.reasoning?.active ?? thinking" />
       <template v-if="block.kind === 'tools'">
         <template v-for="tool in block.messages" :key="`image-${tool.key}`">
           <MarkdownMessage :profile="profile" v-if="generatedImage(tool.text, tool.name)" :text="`![Generated image](<${generatedImage(tool.text, tool.name)}>)`" @image-load="$emit('imageLoad')" />
         </template>
-        <details class="tool-group" :class="{ 'tool-group-running': runningTools(block.messages).length }">
-          <summary>
-            <svg class="tool-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
-            <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-7.7 7.7a2.1 2.1 0 0 1-3-3l7.7-7.7a6 6 0 0 1 7.9-7.9l-3.8 3.8Z" /></svg>
-            <span>{{ block.messages.length }} tool {{ block.messages.length === 1 ? 'call' : 'calls' }}</span>
-            <span v-if="runningTools(block.messages).length" class="tool-running-status" role="status"><span class="tool-spinner" aria-hidden="true"></span>{{ runningTools(block.messages).length }} running</span>
-            <span class="tool-names" :title="toolContext(block.messages)">{{ toolContext(block.messages) }}</span>
-          </summary>
-          <div class="tool-outputs">
-            <section v-for="tool in block.messages" :key="tool.key" class="tool-output">
-              <h3>{{ tool.name || 'Tool output' }}<span v-if="tool.tool" class="tool-call-status"><span v-if="tool.tool.status === 'running'" class="tool-spinner" aria-hidden="true"></span>{{ tool.tool.status === 'running' ? 'Running' : 'Completed' }}<template v-if="tool.tool.duration !== undefined"> · {{ tool.tool.duration.toFixed(1) }}s</template></span></h3>
-              <p v-if="tool.tool?.context" class="tool-context">{{ tool.tool.context }}</p>
-              <details v-if="tool.tool?.args" class="tool-arguments"><summary>Arguments</summary><pre>{{ tool.tool.args }}</pre></details>
-              <p v-if="tool.tool?.summary" class="tool-context">{{ tool.tool.summary }}</p>
-              <pre v-if="tool.text.trim()">{{ tool.text }}</pre>
-              <p v-else class="tool-no-output">{{ tool.tool?.status === 'running' ? 'Waiting for output…' : 'No output.' }}</p>
-            </section>
-          </div>
-        </details>
       </template>
       <details v-else-if="['async_delegation_complete', 'process_complete'].includes(block.message.kind || '')" class="tool-group task-result">
         <summary>
@@ -67,6 +44,7 @@ function toolContext(messages: Message[]) {
 
       </template>
     </div>
+    <TurnActivity v-if="hasActivity" :turn="turn" :running="!!running" :thinking="thinking" :status="status" :profile="profile" :open="activityOpen" @toggle="$emit('activityToggle', $event)" />
   </article>
 </template>
 
@@ -79,22 +57,10 @@ function toolContext(messages: Message[]) {
 .task-result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font-size: 12px; }
 .message-block + .message-block { margin-top: 8px; }
 .message-kind { display: inline-block; color: var(--muted); margin-bottom: 8px; }
-.tool-group { border: 1px solid var(--border); border-radius: 9px; background: var(--panel); overflow: hidden; }
-.tool-group > summary { display: flex; align-items: center; gap: 8px; list-style: none; padding: 10px 12px; font-size: 12px; color: var(--secondary-text); cursor: pointer; }
+.tool-group > summary { display: flex; align-items: center; gap: 8px; list-style: none; color: var(--secondary-text); cursor: pointer; }
 .tool-group > summary::-webkit-details-marker { display: none; }
-.tool-group > summary:hover { background: var(--hover); }
-.tool-group > summary > span:first-of-type { flex-shrink: 0; font-weight: 550; }
-.tool-icon { width: 16px; height: 16px; flex-shrink: 0; }
 .tool-chevron { width: 14px; height: 14px; flex-shrink: 0; }
-.tool-group[open] > summary .tool-icon { width: 16px; height: 16px; flex-shrink: 0; }
-.tool-chevron { transform: rotate(90deg); }
-.tool-names { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-outputs { padding: 0 12px 12px; border-top: 1px solid var(--border); }
-.tool-output { min-width: 0; padding-top: 12px; }
-.tool-output + .tool-output { margin-top: 12px; border-top: 1px solid var(--border); }
-.tool-output h3 { margin: 0 0 8px; font: 550 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--secondary-text); overflow-wrap: anywhere; }
-.tool-output pre { margin: 0; padding: 12px; font-size: 11px; line-height: 1.6; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border-color: var(--border); }
-.tool-no-output { margin: 0; font-size: 12px; color: var(--muted); }
+.tool-group[open] .tool-chevron { transform: rotate(90deg); }
 .message.completion-notice { margin-bottom: 12px; padding: 0; }
 .task-result { background: transparent; border: 0; border-radius: 6px; }
 .task-result > summary { padding: 5px 8px; font-size: 11px; }
@@ -105,14 +71,4 @@ function toolContext(messages: Message[]) {
 .task-result .tool-outputs p { margin: 0 0 8px; }
 .task-result pre { margin: 0; padding: 10px; font-size: 11px; max-height: 180px; }
 
-.tool-running-status, .tool-call-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
-.tool-call-status { margin-left: auto; }
-.tool-output h3 { display: flex; align-items: center; gap: 8px; }
-.tool-group-running { border-color: var(--muted); }
-.tool-context { margin: 0 0 8px; font-size: 12px; color: var(--secondary-text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.tool-arguments { margin-bottom: 8px; }
-.tool-arguments > summary { font-size: 11px; color: var(--muted); cursor: pointer; margin-bottom: 6px; }
-.tool-spinner { display: inline-block; width: 10px; height: 10px; flex-shrink: 0; border: 1.5px solid var(--border); border-top-color: currentColor; border-radius: 50%; animation: tool-spin 1s linear infinite; }
-@keyframes tool-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .tool-spinner { animation: none; } }
 </style>
