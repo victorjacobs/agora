@@ -1,6 +1,7 @@
 import { extractImageReferences } from './attachments'
 import { reasoningText } from './reasoning'
 import { imageSource } from './media'
+import { withoutRecalledContext } from './memory-context'
 import type { HistoryPage, Message, Snapshot } from './types'
 import { taskCoveredByNotice, taskRunning, type BackgroundTask } from './tasks'
 
@@ -11,17 +12,20 @@ export function contentText(content: unknown): string {
 }
 
 export function historyMessages(page: HistoryPage): Message[] {
-  return page.messages.filter(row => row.display_kind !== 'hidden').map((row, index) => {
+  return page.messages.filter(row => row.display_kind !== 'hidden').flatMap((row, index) => {
     const rowId = row.id ?? row.row_id
     const parts = row.role === 'user' && Array.isArray(row.content) ? row.content.flatMap(part => part?.type === 'image_url' && imageSource(part.image_url?.url || '') ? [imageSource(part.image_url.url)!] : []) : []
-    const caption = row.display_content ?? row.text ?? contentText(parts.length && Array.isArray(row.content) ? row.content.filter(part => part?.type !== 'image_url') : row.content)
+    const rawCaption = row.display_content ?? row.text ?? contentText(parts.length && Array.isArray(row.content) ? row.content.filter(part => part?.type !== 'image_url') : row.content)
+    const caption = ['user', 'assistant'].includes(row.role) ? withoutRecalledContext(rawCaption) : rawCaption
     const references = row.role === 'user' ? extractImageReferences(caption) : { text: caption, images: [] }
     const images = references.images.length ? references.images : parts
     const text = references.text
+    if (caption !== rawCaption && !text.trim() && !images.length) return []
     const reasoning = row.role === 'assistant' ? reasoningText(row, text) : ''
-    return {
+    return [{
       key: rowId === undefined ? `history-${page.pagination.offset}-${index}` : `row-${rowId}`,
       rowId,
+      ...(typeof row.timestamp === 'number' && Number.isFinite(row.timestamp) && row.timestamp >= 0 ? { timestamp: row.timestamp } : {}),
       role: row.role,
       text,
       ...(images.length ? { images } : {}),
@@ -29,7 +33,7 @@ export function historyMessages(page: HistoryPage): Message[] {
       metadata: row.display_metadata,
       name: row.tool_name || row.name,
       ...(reasoning ? { reasoning: { text: reasoning, active: false } } : {}),
-    }
+    }]
   })
 }
 
@@ -44,7 +48,10 @@ export interface ConversationTurn {
 
 export function conversationTurns(messages: Message[], running: boolean): ConversationTurn[] {
   const turns: ConversationTurn[] = []
-  for (const [index, message] of messages.entries()) {
+  for (const [index, original] of messages.entries()) {
+    const text = ['user', 'assistant'].includes(original.role) ? withoutRecalledContext(original.text, running && original.role === 'assistant' && index === messages.length - 1) : original.text
+    const message = text === original.text ? original : { ...original, text }
+    if (original.role === 'user' && text !== original.text && !text.trim() && !original.images?.length) continue
     const notification = ['async_delegation_complete', 'process_complete'].includes(message.kind || '')
     if (message.role === 'system' && !notification && message.kind !== 'slash_command') continue
     if (message.role === 'assistant' && !message.text.trim() && !message.reasoning?.text && !(running && index === messages.length - 1)) continue

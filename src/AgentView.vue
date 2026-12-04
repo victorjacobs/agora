@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ChatSurface from './ChatSurface.vue'
-import { markdownExcerpt } from './markdown'
+import { agentReplyCount } from './hermes/agent-channel'
 import type { AgentChannel, AgentChannelState, AgentEntry } from './hermes/agent-channel'
 import type { SessionRow } from './hermes/types'
 const props = defineProps<{ channel: AgentChannel; state: AgentChannelState; mobile: boolean; keyboardVisible: boolean; active: boolean; status: (session: SessionRow) => string | undefined }>()
@@ -19,8 +19,11 @@ function observe() {
   feed.value?.querySelectorAll<HTMLElement>('[data-agent-id]').forEach(element => observer?.observe(element))
 }
 function client(entry: AgentEntry) { return props.state.threads.get(entry.id) }
-function ask(entry: AgentEntry) { return client(entry)?.state.messages.find(message => message.role === 'user')?.text || entry.ask || 'Loading chat…' }
-function preview(entry: AgentEntry) { return markdownExcerpt(client(entry)?.state.messages.filter(message => message.role === 'assistant' && !message.tool).at(-1)?.text || entry.preview || '') }
+function ask(entry: AgentEntry) { return entry.ask ?? 'Loading chat…' }
+function replies(entry: AgentEntry) {
+  const count = agentReplyCount(entry, client(entry)?.state)
+  return count === undefined ? 'Replies' : count === 0 ? 'Reply' : count === 1 ? '1 reply' : `${count} replies`
+}
 function status(entry: AgentEntry) {
   const state = client(entry)?.state
   if (state) return state.connection !== 'ready' ? 'Unknown' : state.requests.length || state.approvals.length ? 'Waiting for input' : state.running ? 'Running' : ''
@@ -28,7 +31,7 @@ function status(entry: AgentEntry) {
   return status === 'working' ? 'Running' : status === 'waiting' ? 'Waiting for input' : ''
 }
 function day(entry: AgentEntry) { return new Date(entry.created).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) }
-watch(() => [props.state.entries.length, ...props.state.entries.map(entry => entry.preview), props.active], async () => {
+watch(() => [props.state.entries.length, props.active], async () => {
   await nextTick()
   if (!props.active) return
   observe()
@@ -70,10 +73,9 @@ onBeforeUnmount(() => { observer?.disconnect(); clearInterval(timer) })
         <template v-for="(entry, index) in state.entries" :key="entry.id">
           <h2 v-if="index === 0 || day(state.entries[index - 1]!) !== day(entry)" class="agent-day">{{ day(entry) }}</h2>
           <article class="agent-ask" :class="{ selected: state.selected === entry.id }" :data-agent-id="entry.id">
-            <p class="agent-question"><span class="agent-byline"><time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }}</time><strong>{{ userName }}</strong></span> <span>{{ ask(entry) }}</span></p>
-            <p v-if="preview(entry)" class="agent-preview"><strong class="message-author">Hermes</strong> <span>{{ preview(entry) }}</span></p>
-            <p v-if="entry.error" class="muted" role="status">{{ entry.error }} <button class="text-button" @click="channel.preview(entry.id)">Retry preview</button></p>
-            <div class="agent-ask-actions"><button class="text-button" @click="channel.open(entry.id)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>Open thread</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
+            <p class="agent-question"><span class="agent-byline"><time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) }}</time><strong>{{ userName }}</strong></span> <span>{{ ask(entry) }}</span></p>
+            <p v-if="entry.error" class="muted" role="status">{{ entry.error }} <button class="text-button" @click="channel.preview(entry.id)">Retry</button></p>
+            <div class="agent-ask-actions"><button class="text-button" :aria-label="`Open thread: ${replies(entry)}`" @click="channel.open(entry.id)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>{{ replies(entry) }}</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
           </article>
         </template>
       </div>

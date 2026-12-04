@@ -31,14 +31,65 @@ it('retains root slash commands and directs them to an owning thread before crea
   expect(state.root!.state.draft).toBe('/help')
   expect(state.error).toMatch(/thread/i)
 })
-it('refreshes an already loaded visible excerpt without replacing its root ask', async () => {
+it('refreshes reply totals without caching answer excerpts or replacing the original ask', async () => {
   const { state, channel, api } = fixture()
   await channel.enable()
-  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root', preview: 'Working' }]
-  vi.mocked(api.request).mockResolvedValue({ session_id: 'existing', profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Finished on another device' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  vi.mocked(api.request).mockResolvedValue({ session_id: 'existing', profile: 'work', messages: [{ id: 1, role: 'user', content: 'Original root' }, { id: 2, role: 'assistant', content: 'Finished on another device' }], pagination: { returned: 2, offset: 0, limit: 8 } })
   await channel.preview('existing', true)
   expect(state.entries[0]!.ask).toBe('Original root')
-  expect(state.entries[0]!.preview).toBe('Finished on another device')
+  expect(state.entries[0]).toHaveProperty('replyCount', 1)
+  expect(state.entries[0]).not.toHaveProperty('preview')
+})
+it('keeps the proven oldest ask across partial-window trim, reopen and later followups', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1 }]
+  vi.mocked(api.request).mockImplementation(async path => ({ session_id: 'existing', profile: 'work', messages: path.includes('order=oldest') ? [{ id: 1, role: 'user', content: 'Original first ask' }] : Array.from({ length: 8 }, (_, index) => ({ id: index + 10, role: index % 2 ? 'assistant' : 'user', content: 'Later followup' })), pagination: { returned: path.includes('order=oldest') ? 1 : 8, offset: 0, limit: path.includes('order=oldest') ? 1 : 8 } }))
+  await channel.preview('existing')
+  expect(state.entries[0]!.ask).toBe('Original first ask')
+  expect(state.entries[0]!.replyCount).toBeUndefined()
+  await channel.open('existing')
+  const child = clients.at(-1)!
+  child.state.hasOlder = true
+  child.state.messages = [{ key: 'later', role: 'user', text: 'Later followup' }]
+  channel.close(); channel.trim()
+  expect(state.entries[0]!.ask).toBe('Original first ask')
+  expect(state.threads.has('existing')).toBe(false)
+  await channel.open('existing')
+  expect(state.entries[0]!.ask).toBe('Original first ask')
+})
+it('caches an accepted fresh root before its controller can acquire followups', async () => {
+  const { state, channel } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'Original accepted root'
+  await channel.launch()
+  expect(state.entries[0]!.ask).toBe('Original accepted root')
+})
+it.each(['oldest', 'latest'])('rejects a %s preview returned for a different session', async invalid => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1 }]
+  vi.mocked(api.request).mockImplementation(async path => ({ session_id: path.includes(`order=${invalid}`) ? 'other' : 'existing', profile: 'work', messages: [{ id: 1, role: 'user', content: 'Wrong scope ask' }], pagination: { returned: 1, offset: 0, limit: path.includes('order=oldest') ? 1 : 8 } }))
+  await channel.preview('existing')
+  expect(state.entries[0]!.ask).toBeUndefined()
+  expect(state.entries[0]!.replyCount).toBeUndefined()
+  expect(state.entries[0]!.error).toMatch(/unavailable/i)
+})
+it('counts saved visible steer followups but not tool-only or reasoning-only turns', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  const messages = [
+    { id: 1, role: 'user', content: 'Original root' },
+    { id: 2, role: 'assistant', content: '', reasoning: 'Reasoning without an answer' },
+    { id: 3, role: 'tool', content: 'A tool result' },
+    { id: 4, role: 'user', content: 'Keep it brief', display_kind: 'steer' },
+    { id: 5, role: 'assistant', content: 'Answer' },
+  ]
+  vi.mocked(api.request).mockResolvedValue({ session_id: 'existing', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } })
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.replyCount).toBe(2)
 })
 it('coalesces overlapping enable requests into one root controller', async () => {
   const { channel, clients } = fixture()
@@ -80,7 +131,11 @@ it('queues visible previews with at most two reads and keeps a metadata failure 
   await channel.enable()
   state.entries = [1, 2, 3].map(order => ({ id: `chat-${order}`, order, created: 1 }))
   const pending = deferred<unknown>()
-  vi.mocked(api.request).mockImplementation(async () => pending.promise)
+  vi.mocked(api.request).mockImplementation(async path => {
+    await pending.promise
+    const id = path.split('/')[3]!
+    return { session_id: id, profile: 'work', messages: [{ id: 1, role: 'user', content: 'Root ask' }], pagination: { returned: 1, offset: 0, limit: path.includes('order=oldest') ? 1 : 8 } }
+  })
   const previews = state.entries.map(entry => channel.preview(entry.id))
   expect(api.request).toHaveBeenCalledTimes(3)
   pending.resolve({ session_id: 'any', profile: 'work', messages: [{ id: 1, role: 'user', content: 'Root ask' }], pagination: { returned: 1, offset: 0, limit: 1 } })

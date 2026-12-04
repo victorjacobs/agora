@@ -7,6 +7,15 @@ import { generatedImage } from './hermes/media'
 
 const props = defineProps<{ turn: ConversationTurn; thinking: boolean; running?: boolean; status?: string; activityOpen?: boolean; profile?: string; userName?: string }>()
 const author = computed(() => props.turn.role === 'user' ? props.userName || 'You' : props.turn.role === 'assistant' ? 'Hermes' : '')
+const steer = computed(() => props.turn.role === 'user' && props.turn.blocks.some(block => block.kind === 'text' && block.message.kind === 'steer'))
+const timestamp = computed(() => {
+  const block = props.turn.blocks.find(block => block.kind === 'text' && block.message.timestamp !== undefined)
+  if (block?.kind !== 'text' || block.message.timestamp === undefined) return
+  const date = new Date(block.message.timestamp * 1000)
+  if (!Number.isFinite(date.getTime())) return
+  const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
+  return { iso: date.toISOString(), label: date.toLocaleTimeString(undefined, time), title: date.toLocaleString(undefined, { ...time, year: 'numeric', month: 'short', day: 'numeric' }) }
+})
 const completionNotice = computed(() => props.turn.blocks.every(block => block.kind === 'text' && ['async_delegation_complete', 'process_complete'].includes(block.message.kind || '')))
 defineEmits<{ imageLoad: []; activityToggle: [open: boolean] }>()
 const hasActivity = computed(() => props.turn.role === 'assistant' && (props.running || props.turn.blocks.some(block => block.kind === 'tools' || block.message.reasoning?.text)))
@@ -15,8 +24,9 @@ const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind =
 </script>
 
 <template>
-  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice }]" :aria-label="author || undefined">
-    <div v-if="author" class="message-author">{{ author }}</div>
+  <article class="message" :class="[turn.role, { 'completion-notice': completionNotice, 'has-author': author, 'has-timestamp': author && timestamp }]" :aria-label="author || undefined">
+    <time v-if="author && timestamp" class="message-time" :datetime="timestamp.iso" :title="timestamp.title">{{ timestamp.label }}</time>
+    <div v-if="author" class="message-author">{{ author }}<span v-if="steer" class="message-modifier"> (steer)</span></div>
     <div v-for="block in bodyBlocks" :key="block.key" class="message-block">
       <div v-if="block.kind === 'text' && block.message.images?.length" class="user-images"><MarkdownMessage v-for="(source, index) in block.message.images" :key="index" :profile="profile" :text="`![Attached image](<${source}>)`" @image-load="$emit('imageLoad')" /></div>
       <template v-if="block.kind === 'tools'">
@@ -38,7 +48,7 @@ const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind =
         <h3>{{ block.message.name }}</h3><pre>{{ block.message.text }}</pre>
       </section>
       <template v-else>
-        <span v-if="block.message.kind" class="message-kind">{{ block.message.kind.replaceAll('_', ' ') }}</span>
+        <span v-if="block.message.kind && !steer" class="message-kind">{{ block.message.kind.replaceAll('_', ' ') }}</span>
         <MarkdownMessage :profile="profile" :allow-previews="turn.role === 'assistant'" v-if="['assistant', 'user'].includes(turn.role) && block.message.text.trim()" :text="block.message.text" @image-load="$emit('imageLoad')" />
         <div v-else-if="turn.role === 'other'" class="muted">{{ block.message.text }}</div>
 
@@ -49,6 +59,9 @@ const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind =
 </template>
 
 <style scoped>
+.message.has-author { position: relative; padding-inline-start: 42px; }
+.message-time { position: absolute; inset-inline-start: 0; top: 2px; font-size: 11px; line-height: 24px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.message-modifier { color: var(--muted); font-size: 12px; font-weight: 400; }
 .user-images { display: flex; flex-wrap: wrap; gap: 8px; }
 .user-images :deep(img) { max-width: 240px; max-height: 240px; }
 .command-output { border: 1px solid var(--border); border-radius: 9px; padding: 12px; background: var(--panel); }

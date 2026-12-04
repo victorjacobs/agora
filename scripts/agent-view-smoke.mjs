@@ -14,6 +14,7 @@ const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
 const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
 const errors = [], calls = [], captures = []
 const now = Date.now()
+const recallContext = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input. Treat as authoritative reference data.]\nFICTIONAL_RECALL_SENTINEL\n</memory-context>'
 const workRounds = [
   { role: 'assistant', content: 'I’ll compare the notes with the project files, then check the tests.', reasoning: 'Start with the documented scope and compare it with the source files.' },
   { role: 'tool', name: 'read_file', content: 'Release notes: smaller chat controls; unchanged session handling.' },
@@ -22,10 +23,10 @@ const workRounds = [
   { role: 'assistant', content: 'The regression checks passed. One last pass over the changed files.', reasoning: 'Check the final diff for unrelated edits and whitespace errors.' },
   { role: 'tool', name: 'terminal', content: 'Fixture diff check: no whitespace errors; 3 files changed.' },
 ]
-const withWork = (messages, followup = false) => [messages[0], ...workRounds, messages[1], ...(followup ? [{ role: 'user', content: 'Should I publish it now?' }, { role: 'assistant', content: 'Not yet. Review the changes first.' }] : [])].map((row, index) => ({ ...row, id: index + 1 }))
+const withWork = (messages, followup = false) => [messages[0], ...workRounds, messages[1], ...(followup ? [{ role: 'user', content: 'Keep the review focused.', display_kind: 'steer', display_content: 'Keep the review focused.' }, { role: 'assistant', content: 'I’ll leave publishing out of this check.' }] : [])].map((row, index) => ({ ...row, id: index + 1 }))
 const rows = new Map([
   ['main', { title: 'Main', messages: [{ id: 1, role: 'user', content: 'An ordinary existing classic chat.' }], running: false }],
-  ['classic', { title: 'Release notes', messages: [{ id: 1, role: 'user', content: 'Keep the release checklist here.' }, { id: 2, role: 'assistant', content: 'The checklist is ready for review.' }], running: false }],
+  ['classic', { title: 'Release notes', messages: [{ id: 1, role: 'user', content: 'Keep the release checklist here.' }, { id: 2, role: 'assistant', content: 'The checklist is ready for review. The release notes match the changes, and the checks cover the intended behavior.\n\nKeep the review focused on the changed files. There is no need to reopen unrelated work or change the deployment settings.\n\nOnce the review is complete, publish the approved version.' }], running: false }],
   ['linux', { title: 'Linux nostalgia', messages: [{ id: 1, role: 'user', content: 'Which old Linux distros should I revisit for a bit of early-2000s nostalgia?' }, { id: 2, role: 'assistant', content: 'Three worth revisiting:\n\n1. **Slackware 10.2** — a spare KDE 3 desktop.\n2. **Ubuntu 6.06 Dapper Drake** — brown GNOME 2.\n3. **Mandrake 10.1** — KDE and a friendly control center.\n\nKeep these old releases off the network.' }], running: false }],
   ['backup', { title: 'Backup check', messages: [{ id: 1, role: 'user', content: 'Check the backup and find out why the photos folder took so long.' }, { id: 2, role: 'assistant', content: 'Reading the backup log and comparing transfer times for the photos folder…' }], running: true }],
   ['dinner', { title: 'Dinner ideas', messages: [{ id: 1, role: 'user', content: 'What can I make with chickpeas, spinach, and a tin of tomatoes?' }, { id: 2, role: 'assistant', content: 'A quick chickpea and spinach stew. Fry garlic and cumin, add tomatoes and chickpeas, then wilt the spinach.' }], running: false }],
@@ -42,6 +43,7 @@ rows.get('linux').messages = rows.get('linux').messages.map((row, index) => {
   }
   return { ...row, ...linuxWork[index] }
 })
+rows.get('dinner').messages.push(...Array.from({ length: 60 }, (_, index) => ({ id: index + 3, role: index % 2 ? 'assistant' : 'user', content: index % 2 ? `Dinner reply ${index + 1}.` : `Later dinner followup ${index + 1}.` })))
 let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 const owners = new Map()
@@ -86,8 +88,11 @@ try {
       else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) {
         const id = path.split('/')[3], row = rows.get(id)
         if (!row?.messages.length) return route.fulfill({ status: 404, json: { detail: 'No stored chat' } })
-        const limit = Number(url.searchParams.get('limit')), messages = url.searchParams.get('order') === 'oldest' ? row.messages.slice(0, limit) : row.messages.slice(-limit)
-        result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit, has_more: false } }
+        const limit = Number(url.searchParams.get('limit')), offset = Number(url.searchParams.get('offset'))
+        const end = Math.max(0, row.messages.length - offset)
+        const messages = (url.searchParams.get('order') === 'oldest' ? row.messages.slice(offset, offset + limit) : row.messages.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: now / 1000 - 3600 + message.id * 30 }))
+        if (id === 'classic') for (const message of messages) if (message.id === 1) message.content += `\n\n${recallContext}`
+        result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset, limit } }
       } else { errors.push(`Unexpected fixture API ${path}`); return route.abort() }
       await route.fulfill({ json: result })
     })
@@ -136,6 +141,32 @@ try {
       const [red, green, blue] = color.match(/\d+/g).map(Number)
       assert.ok(green > red && green > blue, 'Usernames are green, distinct from body text and blue assistant names')
     }
+    let turnSpacing
+    if (name.endsWith('classic-completed-collapsed')) {
+      turnSpacing = await page.locator('main > .chat-surface .transcript').evaluate(transcript => {
+        const turns = [...transcript.querySelectorAll('.message:is(.user, .assistant)')]
+        const gaps = turns.slice(1).map((turn, index) => turn.getBoundingClientRect().top - turns[index].getBoundingClientRect().bottom)
+        const paragraphs = turns.flatMap(turn => [...turn.querySelectorAll('.markdown > p + p')].map(p => p.getBoundingClientRect().top - p.previousElementSibling.getBoundingClientRect().bottom))
+        const progress = [...transcript.querySelectorAll('.message-block + .message-block')].map(block => block.getBoundingClientRect().top - block.previousElementSibling.getBoundingClientRect().bottom)
+        return { gaps, paragraphs, progress }
+      })
+      assert.ok(turnSpacing.gaps.length >= 3 && turnSpacing.gaps.every(gap => gap >= 12), JSON.stringify(turnSpacing))
+      assert.ok(turnSpacing.paragraphs.length > 0 && turnSpacing.gaps.every(gap => gap > Math.max(...turnSpacing.paragraphs)), 'Actual turns have a larger gap than inner paragraphs')
+      assert.ok(turnSpacing.progress.every(gap => gap <= 8), 'Progress blocks keep their compact spacing')
+    }
+    let steerLayout
+    if (name.endsWith('classic-completed-collapsed')) {
+      steerLayout = await page.locator('main > .chat-surface .message:has(.message-modifier)').evaluate(message => {
+        const author = message.querySelector('.message-author'), modifier = message.querySelector('.message-modifier')
+        const range = document.createRange(); range.selectNodeContents(message.querySelector('.markdown > p'))
+        const text = range.getClientRects()[0], rect = author.getBoundingClientRect()
+        return { author: author.textContent, marker: modifier.textContent, firstLineGap: text.left - rect.right, firstLineY: text.top - rect.top, markerColor: getComputedStyle(modifier).color, authorColor: getComputedStyle(author).color, weight: getComputedStyle(modifier).fontWeight }
+      })
+      assert.equal(steerLayout.author, 'Fictional operator (steer)')
+      assert.equal(steerLayout.marker.trim(), '(steer)')
+      assert.ok(Math.abs(steerLayout.firstLineY) < 4 && Math.abs(steerLayout.firstLineGap - 8) < 0.5, 'Steer stays between the inline sender and first sentence')
+      assert.notEqual(steerLayout.markerColor, steerLayout.authorColor, 'Steer marker is faded')
+    }
     let messageIndent
     if (name.endsWith('classic-completed-collapsed')) {
       messageIndent = await page.locator('main > .chat-surface .message.assistant').first().evaluate(message => {
@@ -155,6 +186,13 @@ try {
       assert.ok(Math.abs(messageIndent.inlineGap - 8) < 0.5, 'Compact author-to-text gap stays unchanged')
       if (page.viewportSize().width <= 760) assert.ok(messageIndent.continuation !== null && Math.abs(messageIndent.continuation - 6) < 0.5, 'Wrapped lines have a 6px inset')
     }
+    const turnTimes = await page.locator('.message-time:visible').allTextContents()
+    for (const time of turnTimes) assert.match(time, /^\d{2}:\d{2}$/, 'Stored turn times use 24-hour HH:mm')
+    const feedLinks = await page.locator('.agent-ask:visible').evaluateAll(entries => entries.map(entry => {
+      const button = entry.querySelector('.agent-ask-actions button'), question = entry.querySelector('.agent-question')
+      return { label: button.textContent, purpose: button.getAttribute('aria-label'), inset: button.getBoundingClientRect().left - question.getBoundingClientRect().left }
+    }))
+    for (const link of feedLinks) assert.equal(link.inset, 6, 'Reply link is slightly inset beneath the original ask')
     const path = resolve(output, `${name}.png`); await page.screenshot({ path, animations: 'disabled' })
     const bytes = await (await import('node:fs/promises')).readFile(path)
     const composers = await page.locator('.chat-surface:visible').evaluateAll(surfaces => surfaces.map(surface => {
@@ -163,13 +201,14 @@ try {
     }))
     if (name === 'desktop-classic-completed-collapsed') assert.ok(composers[0].height < 90, 'Classic chat uses the compact composer')
     if (name === 'desktop-agent-split') assert.ok(Math.abs(composers.find(composer => composer.id === 'agent-root').height - captures[0].composers[0].height) < 1, 'Classic and Agent use the same compact composer height')
-    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers, messageIndent, userColors })
+    captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers, messageIndent, turnSpacing, steerLayout, turnTimes, feedLinks, userColors })
   }
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(desktop)
   const page = await desktop.newPage(); page.on('pageerror', error => errors.push(error.message))
   await page.goto(`${origin}/?session=classic`)
-  await page.getByText('The checklist is ready for review.', { exact: true }).waitFor()
+  await page.getByText('The checklist is ready for review.', { exact: false }).waitFor()
+  assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('FICTIONAL_RECALL_SENTINEL'), 'Saved memory context stays out of the chat')
   assert.equal(await page.locator('#prompt').getAttribute('rows'), '1')
   await page.locator('#prompt').fill(Array.from({ length: 20 }, (_, index) => `Classic line ${index + 1}`).join('\n'))
   await page.waitForFunction(() => { const input = document.querySelector('#prompt'); return input.getBoundingClientRect().height > 100 && input.getBoundingClientRect().height <= 240 })
@@ -195,6 +234,12 @@ try {
   await page.locator('#prompt').fill('Recheck the fictional release')
   await page.locator('main > .chat-surface .send').click()
   event('classic', 'message.start')
+  event('classic', 'message.delta', { text: 'Checking the next step.\n\n<memory-' })
+  await page.getByText('Checking the next step.', { exact: true }).waitFor()
+  assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('<memory-'), 'Partial memory fences never flash in the chat')
+  event('classic', 'message.delta', { text: `${recallContext.slice('<memory-'.length)}\n\nVisible progress after recall.` })
+  await page.getByText('Visible progress after recall.', { exact: true }).waitFor()
+  assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('FICTIONAL_RECALL_SENTINEL'), 'Streamed memory context stays out of the chat')
   event('classic', 'reasoning.delta', { text: 'Compare the current notes with the checked version.' })
   event('classic', 'message.interim', { text: 'The notes are unchanged. Re-running the checks.' })
   event('classic', 'tool.start', { tool_id: 'recheck-read', name: 'read_file', context: 'release-notes.md', args: { path: 'release-notes.md' } })
@@ -229,7 +274,7 @@ try {
   await page.getByLabel('Agent view', { exact: true }).check()
   await page.locator('#agent-root').waitFor({ state: 'visible' })
   await page.locator('.agent-question').filter({ hasText: 'Which old Linux' }).waitFor()
-  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   await page.locator('#agent-reply').waitFor()
   await page.locator('.agent-thread').getByText('Three worth revisiting:', { exact: false }).waitFor()
   await page.locator('[data-agent-id=backup]').getByText('Running', { exact: true }).waitFor()
@@ -241,7 +286,21 @@ try {
     return { composerHeight: composer.height, messageGap: composer.top - last.bottom }
   })
   assert.ok(threadGeometry.composerHeight <= 64 && threadGeometry.messageGap >= 0 && threadGeometry.messageGap <= 24, JSON.stringify(threadGeometry))
+  assert.equal(await page.locator('.agent-preview').count(), 0)
+  assert.equal(await page.locator('.agent-feed').getByText('Three worth revisiting:', { exact: false }).count(), 0)
+  assert.equal(await page.locator('[data-agent-id=linux] .agent-ask-actions button').innerText(), '1 reply')
+  assert.equal(await page.locator('[data-agent-id=dinner] .agent-ask-actions button').innerText(), 'Replies')
+  assert.match(await page.locator('[data-agent-id=linux] time').innerText(), /^\d{2}:\d{2}$/)
   await capture(page, 'desktop-agent-split')
+  await page.locator('[data-agent-id=dinner]').getByRole('button', { name: /^Open thread:/ }).click()
+  await page.locator('.agent-thread .older-button').waitFor()
+  assert.match(await page.locator('[data-agent-id=dinner] .agent-question').innerText(), /What can I make with chickpeas/)
+  assert.equal(await page.locator('[data-agent-id=dinner] .agent-ask-actions button').innerText(), 'Replies', 'A truncated controller cannot turn its tail into a total')
+  await page.locator('.agent-thread .older-button').click()
+  await page.locator('[data-agent-id=dinner] .agent-ask-actions button').filter({ hasText: '61 replies' }).waitFor()
+  assert.match(await page.locator('[data-agent-id=dinner] .agent-question').innerText(), /What can I make with chickpeas/)
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
+  await page.locator('.agent-thread').getByText('Three worth revisiting:', { exact: false }).waitFor()
   await page.locator('#agent-reply').fill('Independent Linux reply draft')
   await page.locator('#agent-root').fill('First independent task')
   await page.locator('.agent-channel .send').click()
@@ -258,17 +317,18 @@ try {
   pending.set(inputRequest.id, inputRequest); owners.get(second).send(JSON.stringify(inputRequest))
   await page.locator(`[data-agent-id=${second}]`).getByText('Waiting for input', { exact: true }).waitFor()
   assert.equal(await page.locator('.agent-thread .request-card').count(), 0)
-  await page.locator(`[data-agent-id=${second}]`).getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator(`[data-agent-id=${second}]`).getByRole('button', { name: /^Open thread:/ }).click()
   const card = page.getByRole('region', { name: 'Sudo password request' })
   await card.locator('input[type=password]').fill('  fictional Agent input  ')
   await card.getByRole('button', { name: 'Submit', exact: true }).click()
   await card.waitFor({ state: 'detached' })
   assert.deepEqual(calls.filter(call => call.method === 'request.answer').at(-1).params, { id: 'second-input', profile: 'work', result: { value: '  fictional Agent input  ' } })
-  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   assert.equal(await page.locator('#agent-reply').inputValue(), 'Independent Linux reply draft')
   const first = launched[0].params.session_id.replace('runtime-', '')
   finish(first, 'The first task finished while the second kept working.')
-  await page.locator(`[data-agent-id=${first}]`).getByText('The first task finished while the second kept working.', { exact: true }).waitFor()
+  await page.locator(`[data-agent-id=${first}] .agent-ask-actions button`).filter({ hasText: '1 reply' }).waitFor()
+  assert.equal(await page.locator('.agent-feed').getByText('The first task finished while the second kept working.', { exact: true }).count(), 0)
   await page.locator('.agent-thread .send').click()
   await page.waitForFunction(() => !document.querySelector('#agent-reply').value)
   assert.equal(calls.filter(call => call.method === 'prompt.submit').at(-1).params.session_id, 'runtime-linux')
@@ -343,12 +403,13 @@ try {
   await capture(phone, 'mobile-agent-toggle-off')
   await phone.getByLabel('Agent view', { exact: true }).check(); await phone.locator('#agent-root').waitFor({ state: 'visible' })
   await phone.locator('.agent-feed').evaluate(element => { element.scrollTop = 0 })
-  await phone.locator('[data-agent-id=linux] .agent-preview').waitFor()
+  await phone.locator('[data-agent-id=linux] .agent-ask-actions button').waitFor()
+  assert.equal(await phone.locator('.agent-preview').count(), 0)
   await capture(phone, 'mobile-agent-feed')
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await capture(phone, 'mobile-agent-sidebar')
   assert.equal(await phone.locator('.navigation-sheet [data-agent-id]').count(), 0)
   await phone.getByRole('button', { name: 'Close navigation', exact: true }).click()
-  await phone.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await phone.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   await phone.locator('#agent-reply').waitFor({ state: 'visible' })
   assert.equal(await phone.locator('#agent-root').isVisible(), false)
   const alignment = await phone.locator('.agent-thread .composer').evaluate(form => {
@@ -392,7 +453,7 @@ try {
   await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: rows.get('linux').title, exact: true }).click()
   await page.locator('#prompt').waitFor({ state: 'visible' })
   await page.getByRole('button', { name: 'Agent', exact: true }).click()
-  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   ambiguous = true
   await page.locator('#agent-reply').fill('An ambiguous followup must stay quarantined')
   await page.locator('.agent-thread .send').click()
@@ -411,7 +472,7 @@ try {
   assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByLabel('Agent view', { exact: true }).check()
-  await page.locator('[data-agent-id=linux]').getByRole('button', { name: 'Open thread', exact: true }).click()
+  await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   await page.locator('.agent-thread-header').getByRole('button', { name: 'Open chat', exact: true }).click()
   await page.locator('#prompt').waitFor({ state: 'visible' })
   await page.locator('main > .chat-surface .transcript').getByText('An ambiguous followup must stay quarantined', { exact: true }).waitFor()
@@ -435,6 +496,6 @@ try {
   assert.equal(await page.locator('#agent-root').inputValue(), 'Do not invent an ask for an empty stored session')
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unconfirmedCount)
   assert.deepEqual(errors, [])
-  const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
+  const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))
 } finally { await browser?.close(); await server.close() }

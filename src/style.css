@@ -58,7 +58,7 @@ h1 { font-size: 17px; font-weight: 550; margin: 0; overflow: hidden; text-overfl
 .empty-conversation { text-align: center; margin: clamp(30px, 13vh, 140px) auto 25px; color: var(--muted); }
 .empty-conversation h2 { font: 36px Georgia, serif; letter-spacing: -1.3px; color: var(--heading); margin: 0 0 12px; }
 .empty-conversation > p { font-size: 14px; }
-.message { display: flow-root; margin: 0 0 4px; padding: 2px 0; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.message { display: flow-root; margin: 0 0 12px; padding: 2px 0; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .message.user { width: 100%; max-width: none; padding: 0; }
 .message-author { font-size: inherit; font-weight: 700; font-synthesis: weight; color: var(--text); margin-bottom: 2px; overflow-wrap: anywhere; }
 .message.assistant > .message-author { color: var(--link); }
@@ -295,9 +295,7 @@ dialog input { margin-top: 8px; }
 .agent-byline time { color: var(--muted); font-size: 11px; margin-right: 8px; white-space: nowrap; }
 .agent-byline strong { color: var(--user-name); font-weight: 700; font-synthesis: weight; }
 .agent-question { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-preview { color: var(--muted); margin: 0 0 6px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.agent-preview .message-author { color: var(--link); margin-right: 8px; }
-.agent-ask-actions { display: flex; align-items: center; gap: 16px; font-size: 12px; }
+.agent-ask-actions { display: flex; align-items: center; gap: 16px; margin-inline-start: 6px; font-size: 12px; }
 .agent-ask-actions button { display: inline-flex; gap: 7px; align-items: center; color: var(--link); padding-left: 0; }
 .agent-ask-actions > span { display: inline-flex; align-items: center; gap: 6px; }
 .agent-ask-actions svg, .agent-thread-header svg { width: 17px; height: 17px; }

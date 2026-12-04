@@ -23,7 +23,8 @@ bold author names inline with the first paragraph (the signed-in display name,
 or “You” when unavailable, and “Hermes” in the blue accent) rather than user bubbles
 or avatars. Rich blocks keep their normal layout. The compact thread reply follows the last
 message in the same scroll area, with no model/reasoning selectors; Agent roots
-retain those selectors, and classic composers retain their settings and layout.
+retain those selectors. Classic chats use the same compact, auto-growing textbox
+while retaining their model/reasoning controls.
 Root, reply and classic drafts are
 separate transient state. The browser remembers only the opt-in display preference
 per endpoint, stable principal and launch profile. Membership/order is server-side
@@ -99,7 +100,10 @@ a client and restores the draft, without creating or sending a chat. Check an un
 to send again. No custom source markers or title hacks are used.
 
 The feed loads a newest chronological window of 40 references, then pages older
-ones by a monotonic cursor. Deep-linked older threads require an exact,
+ones by a monotonic cursor. Each card shows only the original ask and an inset
+reply link, not an assistant-answer excerpt. Exact counts cover visible replies
+after the root, including followups/steers but not tools or reasoning-only rows;
+partial history shows `Replies` without a numeric total. Deep-linked older threads require an exact,
 owner-scoped membership lookup. Only visible/near-visible cards queue previews,
 with two concurrent reads; each reads one oldest message and at most eight latest
 messages without inline image bytes. Full rich history is fetched only for the

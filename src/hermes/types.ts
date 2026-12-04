@@ -22,6 +22,7 @@ export interface Message {
   role: string
   text: string
   rowId?: number
+  timestamp?: number
   kind?: string
   name?: string
   metadata?: Record<string, unknown>
@@ -41,6 +42,7 @@ export interface HistoryPage {
   session_id: string
   profile?: string
   messages: Array<{
+    timestamp?: unknown
     reasoning?: unknown; reasoning_content?: unknown; reasoning_details?: unknown; codex_reasoning_items?: unknown
     id?: number; row_id?: number; role: string; content?: unknown; text?: string; tool_calls?: unknown[]
     display_content?: string; display_kind?: string; display_metadata?: Record<string, unknown>; name?: string; tool_name?: string

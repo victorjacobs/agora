@@ -15,6 +15,22 @@ green in light/dark themes; Hermes stays blue. Disclosure choices survive live
 completion/history-key replacement within the same known user/notification
 boundary, without storing transcript content in browser storage.
 
+Saved user/assistant turns show a local-time `HH:mm` timestamp in a compact
+gutter, using Hermes's stored epoch-second `timestamp` field. Agent feed times
+also use 24-hour time. Missing/invalid times stay absent, including live frames
+without an authoritative timestamp; opening a chat never invents historical
+arrival times. The date is available in the timestamp tooltip.
+
+Steers use the ordinary user row: the sender, muted `(steer)` modifier and first
+sentence share a line. The modifier is part of the author header, not a separate
+kind block that pushes the message downward; saved display text remains literal.
+
+Internal recalled-memory blocks are excluded from saved and live chat display,
+including split streaming fences and context-only rows. The display filter
+recognizes Hermes's block wrapper plus recalled-context system note; ordinary
+Hindsight discussion, inline tag mentions and fenced code examples remain literal.
+It does not disable recall, rewrite Hermes history or change raw pagination cursors.
+
 `tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
 historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes
 fictional multi-round reasoning/tool fixtures in classic chat and the shared Agent
@@ -23,10 +39,24 @@ It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
 
 ## Experimental Agent view
 
+The feed shows only the original ask and an inset thread link, not assistant
+answer excerpts. Exact reply totals count visible user/assistant turns after the
+root (including followups/steers), excluding tools, reasoning-only turns and
+system notices. Partial histories show `Replies` without an invented total.
+Original asks are cached from accepted submissions or the oldest stored row,
+never replaced by a later followup from a partial history window. Actual chat
+turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
+
 Classic chat and Agent use the same compact, one-line, auto-growing composer.
 Model/reasoning controls remain available in classic chat and the Agent root;
 thread replies keep their settings-free inline layout. Compact sizing is the
 shared default, not an Agent-only mode.
+
+History keeps the 50-raw-row API contract and backfills toward 20 visible
+user/assistant turns, capped at ten pages per window. Later read failures retain
+successful pages and raw cursors. Same-chat recovery preserves an older prefix
+only when stable raw-row overlap proves the shifted cursor. These are bounded
+reads, not a guarantee of 20 turns when a single huge turn consumes the cap.
 
 See [experimental-agent-view.md](experimental-agent-view.md) for the approved
 scope, shared production ChatSurface/ChatClient architecture, multiple independent

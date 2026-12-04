@@ -1084,11 +1084,12 @@ describe('chat recovery and session ownership', () => {
 
   it('keeps cold terminal roster cards unanchored until pagination discovers their notices during streaming', async () => {
     const { state, api, gateway, chat } = setup('a')
-    const latest: HistoryPage = { ...history('a'), pagination: { returned: 2, offset: 0, limit: 2 }, messages: [
-      { id: 5, role: 'user', content: 'Unrelated latest question' },
-      { id: 6, role: 'assistant', content: 'Latest reply' },
+    const latest: HistoryPage = { ...history('a'), pagination: { returned: 50, offset: 0, limit: 50 }, messages: [
+      ...Array.from({ length: 48 }, (_, index) => ({ id: index + 5, role: index % 2 ? 'assistant' : 'user', content: `Recent message ${index}` })),
+      { id: 53, role: 'user', content: 'Unrelated latest question' },
+      { id: 54, role: 'assistant', content: 'Latest reply' },
     ] }
-    vi.mocked(api.history).mockImplementation(async (id, profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 2, limit: 50 }, messages: [
+    vi.mocked(api.history).mockImplementation(async (id, profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 50, limit: 50 }, messages: [
       { id: 1, role: 'user', content: 'Old question' },
       { id: 2, role: 'system', content: '[ASYNC DELEGATION COMPLETE — batch-a]\n--- RESULT ---\nSaved A results', display_kind: 'async_delegation_complete', display_metadata: { delegation_id: 'batch-a', completed_count: 1 } },
       { id: 3, role: 'assistant', content: 'Reply between batches' },
@@ -1111,7 +1112,7 @@ describe('chat recovery and session ownership', () => {
     expect(state.messages.at(-1)).toBe(assistant)
     expect(assistant.text).toBe('Streaming continued')
     expect(state.tasks.map(task => task.completedAfter?.key)).toEqual(['row-2', 'row-4'])
-    expect(conversationTimeline(state.messages, state.tasks, true).map(item => item.key)).toEqual(['row-1', 'row-2', 'row-3', 'row-4', 'row-5', 'row-6'])
+    expect(conversationTimeline(state.messages, state.tasks, true).map(item => item.key)).toEqual(['row-1', 'row-2', 'row-3', 'row-4', ...latest.messages.map(row => `row-${row.id}`)])
     expect(state.tasksBySession.get(JSON.stringify(['work', 'a']))?.map(task => task.completedAfter?.key)).toEqual(['row-2', 'row-4'])
     chat.dispose()
   })

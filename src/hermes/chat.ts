@@ -13,6 +13,7 @@ import { anchorFinishedTasks, reconcileTasks, taskEvent, taskRunning, type Backg
 import { HermesApi, HttpError } from './api'
 import { ConnectionLost, Gateway } from './gateway'
 import { historyMessages, mergeHistory, restoreInflight } from './transcript'
+import { historyWindow, retainHistory, type HistoryWindow } from './history-window'
 import type { ActiveSession, Approval, Connection, GatewayEvent, HistoryPage, Message, ServerRequest, SessionRow, Snapshot } from './types'
 
 export function initialState() {
@@ -128,6 +129,11 @@ export class ChatClient {
   private commandOutputs = new Map<string, Array<{ message: Message; after?: Message }>>()
   private uncertain = new Set<string>()
   private configuredProfile?: string
+  private loadedHistory?: { scope: string; window: HistoryWindow }
+
+  private historyScope(id = this.state.selected, profile = this.state.profile) {
+    return JSON.stringify([this.state.endpoint, this.state.principal, this.state.launchProfile, id, profile])
+  }
 
   constructor(
     public state: ChatState,
@@ -847,7 +853,13 @@ export class ChatClient {
     this.drafts.set(this.state.selected, this.state.draft)
     this.imageDrafts.set(JSON.stringify([this.state.selected, this.state.profile]), this.state.images)
     const generation = ++this.selectionGeneration
+    const connection = this.connectionGeneration
+    const { endpoint, principal, launchProfile } = this.state
+    const ownsHistory = () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && endpoint === this.state.endpoint && principal === this.state.principal && launchProfile === this.state.launchProfile
+      && this.state.profile === profile && this.scopeUsable(profile)
     const previousId = this.state.selected
+    const previousHistory = previousId === id && this.loadedHistory?.scope === this.historyScope(id, profile) ? this.loadedHistory.window : undefined
     this.state.selected = id
     this.state.profile = profile
     this.state.tasks = this.taskCache.get(this.taskScope()) || []
@@ -899,7 +911,10 @@ export class ChatClient {
           }
         } else page = await this.api.history(stored, profile)
       }
-      if (generation !== this.selectionGeneration) return
+      if (!ownsHistory()) return
+      let window = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory)
+      if (!window) return
+      if (window.error instanceof HttpError && window.error.status === 401) throw window.error
       let snapshot = await this.gateway.request<Snapshot>('session.resume', {
         source: 'desktop',
         session_id: page.session_id, profile: page.profile || profile,
@@ -910,7 +925,11 @@ export class ChatClient {
         if (pass >= 3) throw new Error('Hermes is changing too quickly to recover. Retry when the turn settles.')
         this.buffered = []
         page = await this.api.history(snapshot.stored_session_id || page.session_id, page.profile || profile)
-        if (generation !== this.selectionGeneration) return
+        if (!ownsHistory()) return
+        const refreshed = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory)
+        if (!refreshed) return
+        window = refreshed
+        if (window.error instanceof HttpError && window.error.status === 401) throw window.error
         snapshot = await this.gateway.request<Snapshot>('session.resume', {
           source: 'desktop',
           session_id: page.session_id, profile: page.profile || profile, omit_messages: true,
@@ -921,21 +940,23 @@ export class ChatClient {
       const eventBoundary = this.buffered.length
       const requestBoundary = this.bufferedRequests.length
       const stored = snapshot.stored_session_id || snapshot.info.stored_session_id || page.session_id
+      if (previousHistory && page.session_id === stored && page.profile === profile) window = retainHistory(previousHistory, window)
+      this.loadedHistory = { scope: this.historyScope(stored, page.profile || profile), window }
       this.state.selected = stored
       this.state.runtime = snapshot.session_id
       this.state.profile = page.profile || profile
       this.state.images = this.imageDrafts.get(JSON.stringify([stored, this.state.profile])) || []
       this.applyModelInfo(snapshot.info)
       this.state.title = snapshot.info.title || this.state.title
-      this.state.messages = this.restoreCommandOutputs(restoreReasoning(restoreInflight(historyMessages(page), snapshot), this.reasoningCache.get(JSON.stringify([stored, this.state.profile])) || []), stored, this.state.profile)
+      this.state.messages = this.restoreCommandOutputs(restoreReasoning(restoreInflight(window.messages, snapshot), this.reasoningCache.get(JSON.stringify([stored, this.state.profile])) || []), stored, this.state.profile)
       this.state.tasks = anchorFinishedTasks(this.state.tasks, this.state.messages)
       this.taskCache.set(this.taskScope(), this.state.tasks)
-      this.state.historyOffset = page.pagination.returned
+      this.state.historyOffset = window.offset
       this.state.running = Boolean(snapshot.running ?? snapshot.info.running)
       this.state.messages = this.restoreProcessResults(this.state.messages, this.taskScope())
-      this.state.hasOlder = page.pagination.returned === page.pagination.limit
+      this.state.hasOlder = window.hasOlder
       this.state.activity = this.state.running ? 'Hermes is working' : ''
-      this.state.error = snapshot.inflight?.error || ''
+      this.state.error = snapshot.inflight?.error || (window.error ? errorMessage(window.error) : '')
       this.state.approvals = snapshot.pending_approval ? [snapshot.pending_approval] : []
       this.state.requests = (snapshot.open_requests || []).filter(request => this.matchesRequest(request))
       const approvals = await this.gateway.request<{ approvals: Approval[] }>('approval.pending', {
@@ -1338,21 +1359,37 @@ export class ChatClient {
   async older() {
     if (!this.scopeUsable() || !this.state.hasOlder || this.state.olderLoading || this.state.connection !== 'ready') return
     const generation = this.selectionGeneration
+    const connection = this.connectionGeneration
     const id = this.state.selected
+    const profile = this.state.profile
+    const { endpoint, principal, launchProfile } = this.state
+    const ownsHistory = () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && id === this.state.selected && profile === this.state.profile && endpoint === this.state.endpoint
+      && principal === this.state.principal && launchProfile === this.state.launchProfile && this.scopeUsable(profile)
     this.state.olderLoading = true
     try {
-      const page = await this.api.history(id, this.state.profile, this.state.historyOffset)
-      if (generation !== this.selectionGeneration) return
-      if (page.session_id !== id) { await this.open(id, this.state.profile); return }
-      this.state.messages = mergeHistory(historyMessages(page), this.state.messages)
+      const page = await this.api.history(id, profile, this.state.historyOffset)
+      if (!ownsHistory()) return
+      if (page.session_id !== id) { await this.open(id, profile); return }
+      if (page.profile !== profile) throw new Error('Chat profile changed while loading. Reopen this chat to recover it.')
+      const window = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory, [...this.state.messages])
+      if (!window) return
+      if (window.error instanceof HttpError && window.error.status === 401) throw window.error
+      this.state.messages = mergeHistory(window.messages, this.state.messages)
       this.state.messages = this.restoreProcessResults(this.state.messages, this.taskScope())
       this.state.tasks = anchorFinishedTasks(this.state.tasks, this.state.messages)
       this.taskCache.set(this.taskScope(), this.state.tasks)
-      this.state.historyOffset += page.pagination.returned
-      this.state.hasOlder = page.pagination.returned === page.pagination.limit
+      const previous = this.loadedHistory?.scope === this.historyScope() ? this.loadedHistory.window : undefined
+      this.loadedHistory = { scope: this.historyScope(), window: {
+        ...window, messages: mergeHistory(window.messages, previous?.messages || []),
+        rawPositions: new Map([...(previous?.rawPositions || []), ...window.rawPositions]),
+      } }
+      this.state.historyOffset = window.offset
+      this.state.hasOlder = window.hasOlder
+      if (window.error) this.state.error = errorMessage(window.error)
     } catch (error) {
-      if (generation === this.selectionGeneration && !this.handleAuth(error)) this.state.error = errorMessage(error)
-    } finally { this.state.olderLoading = false }
+      if (ownsHistory() && !this.handleAuth(error)) this.state.error = errorMessage(error)
+    } finally { if (ownsHistory()) this.state.olderLoading = false }
   }
 
   async rename(title: string) {

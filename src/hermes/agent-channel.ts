@@ -3,11 +3,27 @@ import { ChatClient, initialState } from './chat'
 import { HermesApi } from './api'
 import { Gateway } from './gateway'
 import { slashCommand } from './commands'
-import { historyMessages } from './transcript'
-import type { HistoryPage, SessionRow } from './types'
+import { conversationTurns, historyMessages } from './transcript'
+import type { HistoryPage, Message, SessionRow } from './types'
 
 export type AgentClient = Pick<ChatClient, keyof ChatClient>
-export interface AgentEntry { id: string; order: number; created: number; ask?: string; preview?: string; error?: string }
+export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; replyCount?: number; error?: string }
+// Slack-style replies are visible user/assistant turns after the initial ask,
+// not raw rows, tool calls, reasoning-only turns or system notices.
+function visibleReplies(messages: Message[]) {
+  return Math.max(0, conversationTurns(messages, false).filter(turn =>
+    (turn.role === 'user' || turn.role === 'assistant') && turn.blocks.some(block =>
+      block.kind === 'text' && !['async_delegation_complete', 'process_complete', 'slash_command', 'hidden'].includes(block.message.kind || '') && !block.message.tool &&
+      (block.message.text.trim() || block.message.images?.length),
+    ),
+  ).length - 1)
+}
+export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof initialState>): number | undefined {
+  if (!state) return entry.replyCount
+  const first = state.messages.find(message => message.role === 'user' && !message.kind)
+  if (state.hasOlder || !first || (state.historyOffset === 0 && first.key !== entry.rootKey)) return undefined
+  return visibleReplies(state.messages)
+}
 export function agentChannelState() {
   return { entries: [] as AgentEntry[], root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
 }
@@ -122,7 +138,7 @@ export class AgentChannel {
       if (!this.current(generation)) return
       if (root.state.submission !== 'accepted') throw new Error(root.state.submission === 'unknown' ? 'Prompt outcome is unknown. Open the chat and check before sending again.' : root.state.error || 'Hermes did not accept the ask. Open the chat to recover.')
       this.state.threads.set(root.state.selected, root)
-      await this.map(root, generation)
+      await this.map(root, generation, draft)
       if (!this.current(generation)) return
       this.state.root = undefined
       const next = await this.create()
@@ -141,13 +157,19 @@ export class AgentChannel {
       this.onChange()
     } finally { if (this.current(generation)) this.state.busy = false }
   }
-  private async map(client: AgentClient, generation: number) {
+  private async map(client: AgentClient, generation: number, rootAsk?: string) {
     const result = await this.api.request<{ scope: string; principal: string; profile: string; entry: unknown }>(this.path(), { method: 'POST', body: JSON.stringify({ id: client.state.selected, scope: this.key }) })
     if (!this.current(generation)) return
     const entry = reference(result.entry)
     if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || entry.id !== client.state.selected) throw new Error('Agent membership was not confirmed. The real chat remains in classic history.')
     if (this.state.entries.some(row => row.id !== entry.id && row.order === entry.order)) throw new Error('Agent membership order was not confirmed.')
-    if (!this.state.entries.some(row => row.id === entry.id)) this.state.entries.push(entry)
+    if (!this.state.entries.some(row => row.id === entry.id)) {
+      if (rootAsk !== undefined) {
+        entry.ask = rootAsk.trim() || 'Image'
+        entry.rootKey = client.state.messages.find(message => message.role === 'user' && !message.kind)?.key
+      }
+      this.state.entries.push(entry)
+    }
     this.state.entries.sort((a, b) => a.order - b.order)
   }
   async recoverMapping() {
@@ -163,7 +185,7 @@ export class AgentChannel {
         if (!this.recoveryDraft || page.profile !== this.profile || page.session_id !== client.state.selected || first?.role !== 'user' || first.text !== this.recoveryDraft.draft.trim() || (first.images?.length || 0) !== this.recoveryDraft.images.length) throw new Error('Hermes has not confirmed this ask in stored history. The draft is retained; check the classic chat. No reference was written.')
       }
       // Recovery never creates a chat or resubmits a prompt.
-      await this.map(client, generation)
+      await this.map(client, generation, this.recoveryDraft?.draft)
       if (!this.current(generation)) return
       this.state.threads.set(client.state.selected, client)
       if (this.state.recoveryKind === 'unknown') { client.state.draft = ''; client.state.images = []; client.acknowledgeUncertain() }
@@ -229,7 +251,7 @@ export class AgentChannel {
       const state = client.state
       if (id === this.state.selected || state.uncertain || state.running || state.sending || state.actionPending || state.settingsPending || state.requests.length || state.approvals.length || state.connection !== 'ready') continue
       const entry = this.state.entries.find(entry => entry.id === id)
-      if (entry) { entry.ask = state.messages.find(message => message.role === 'user')?.text || entry.ask; entry.preview = state.messages.filter(message => message.role === 'assistant' && !message.tool).at(-1)?.text.slice(0, 360) || entry.preview }
+      if (entry) entry.replyCount = agentReplyCount(entry, state)
       this.releaseForClassic(id)
     }
   }
@@ -256,11 +278,16 @@ export class AgentChannel {
       if (!this.current(generation)) return
       const latest = await this.api.request<HistoryPage>(`${base}&order=latest&limit=8&offset=0`)
       if (!this.current(generation)) return
-      if ((oldest && (!Array.isArray(oldest.messages) || oldest.profile !== this.profile)) || !Array.isArray(latest.messages) || latest.profile !== this.profile) throw new Error('Chat preview is unavailable.')
-      if (oldest) entry.ask = historyMessages(oldest).find(message => message.role === 'user')?.text || 'Open chat'
-      entry.preview = historyMessages(latest).filter(message => message.role === 'assistant' && !message.tool).at(-1)?.text.slice(0, 360) || ''
+      const valid = (page: HistoryPage, limit: number) => page.session_id === id && page.profile === this.profile && Array.isArray(page.messages) && page.pagination?.offset === 0 && page.pagination.limit === limit && Number.isSafeInteger(page.pagination.returned) && page.pagination.returned >= 0 && page.pagination.returned <= limit && page.pagination.returned === page.messages.length
+      if ((oldest && !valid(oldest, 1)) || !valid(latest, 8)) throw new Error('Chat replies are unavailable.')
+      if (oldest) {
+        const root = historyMessages(oldest)[0]
+        if (root?.role === 'user' && !root.kind) { entry.ask = root.text || 'Image'; entry.rootKey = root.key }
+      }
+      const messages = historyMessages(latest)
+      entry.replyCount = latest.pagination.offset === 0 && latest.pagination.returned === latest.messages.length && latest.pagination.returned < latest.pagination.limit && messages[0]?.role === 'user' ? visibleReplies(messages) : undefined
       entry.error = ''
-    } catch { if (this.current(generation)) entry.error = 'Chat preview unavailable. Open the thread or retry.' }
+    } catch { if (this.current(generation)) entry.error = 'Chat replies unavailable. Open the thread or retry.' }
     finally { if (this.current(generation)) this.previewing.delete(id) }
   }
   dispose() {
