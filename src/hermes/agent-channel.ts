@@ -19,7 +19,7 @@ function visibleReplies(messages: Message[]) {
   ).length - 1)
 }
 export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof initialState>): number | undefined {
-  if (!state) return entry.replyCount
+  if (!state || ['connecting', 'recovering'].includes(state.connection) || !state.selected && !state.messages.length) return entry.replyCount
   const first = state.messages.find(message => message.role === 'user' && !message.kind)
   if (state.hasOlder || !first || (state.historyOffset === 0 && first.key !== entry.rootKey)) return undefined
   return visibleReplies(state.messages)
@@ -223,7 +223,12 @@ export class AgentChannel {
       }
       this.state.selected = id
       const existing = this.state.threads.get(id)
-      if (existing) { await existing.open(id, this.profile); return }
+      if (existing) {
+        const entry = this.state.entries.find(entry => entry.id === id)!
+        if (existing.state.connection === 'ready') entry.replyCount = agentReplyCount(entry, existing.state)
+        await existing.open(id, this.profile)
+        return
+      }
       const client = await this.create()
       if (!this.current(generation) || opening !== this.opening) { client.dispose(); return }
       this.state.threads.set(id, client)

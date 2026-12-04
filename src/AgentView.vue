@@ -10,6 +10,7 @@ const feed = ref<HTMLElement>()
 const following = ref(true)
 function trackFeed() { const element = feed.value; if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
 const selected = computed(() => props.state.threads.get(props.state.selected))
+const threadLoading = computed(() => !selected.value || selected.value.state.selected !== props.state.selected || !selected.value.state.messages.length && ['connecting', 'recovering', 'reconnecting'].includes(selected.value.state.connection))
 const userName = computed(() => props.state.root?.state.authRequired && props.state.root.state.identity !== 'Signed in' ? props.state.root.state.identity || 'You' : 'You')
 const visible = new Set<string>()
 let observer: IntersectionObserver | undefined
@@ -26,7 +27,8 @@ function replies(entry: AgentEntry) {
 }
 function status(entry: AgentEntry) {
   const state = client(entry)?.state
-  if (state) return state.connection !== 'ready' ? 'Unknown' : state.requests.length || state.approvals.length ? 'Waiting for input' : state.running ? 'Running' : ''
+  if (state && ['failed', 'expired', 'closed', 'reconnecting'].includes(state.connection)) return 'Unknown'
+  if (state?.connection === 'ready' && state.selected === entry.id) return state.requests.length || state.approvals.length ? 'Waiting for input' : state.running ? 'Running' : ''
   const status = props.status({ id: entry.id })
   return status === 'working' ? 'Running' : status === 'waiting' ? 'Waiting for input' : ''
 }
@@ -82,9 +84,9 @@ onBeforeUnmount(() => { observer?.disconnect(); clearInterval(timer) })
       <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
     </section>
     <section v-if="state.selected" class="agent-thread" aria-label="Agent thread">
-      <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><h2>Thread</h2><button v-if="selected" class="text-button" @click="emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
-      <p v-if="!selected" class="muted agent-thread-loading" role="status">Opening thread…</p>
-      <template v-else>
+      <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><h2>Thread</h2><button :disabled="!selected || selected.state.connection !== 'ready'" class="text-button" @click="selected && emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
+      <p v-if="threadLoading" class="muted agent-thread-loading" role="status">Opening thread…</p>
+      <template v-else-if="selected">
         <div v-if="selected.state.error" class="banner warning" role="alert">{{ selected.state.error }}<button v-if="selected.state.connection === 'failed'" @click="selected.connect()">Reconnect</button></div>
         <div v-if="selected.state.uncertain" class="banner warning" role="alert">The last send may have reached Hermes. Check the chat before sending again.<button :disabled="selected.state.connection !== 'ready'" @click="selected.acknowledgeUncertain()">I’ve checked; keep editing</button></div>
         <ChatSurface :key="state.selected" :state="selected.state" :chat="selected" :mobile="mobile" :keyboard-visible="keyboardVisible" inline-reply input-id="agent-reply" placeholder="Reply in thread…" input-label="Reply in thread" @focus="emit('focus')" @blur="emit('blur')" />

@@ -709,6 +709,24 @@ describe('chat interface', () => {
     expect(host.querySelector('.message.assistant .message-block > .markdown')?.closest('details')).toBeNull()
   })
 
+  it('keeps the assistant header present while the first thinking status arrives before reasoning text', async () => {
+    const { host, client } = mountApp()
+    client.state.running = true
+    client.state.messages = [{ key: 'user', role: 'user', text: 'Check the fixture' }, { key: 'live', role: 'assistant', text: '' }]
+    await nextTick()
+    const author = host.querySelector('.message.assistant .message-author')
+    expect(author?.textContent).toBe('Hermes')
+    client.state.activity = 'Thinking about the fixture'
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+    client.state.messages[1]!.reasoning = { text: 'Checking the first step', active: true }
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+    client.state.messages[1]!.text = 'Checking the files.'
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+  })
+
   it('retains the activity disclosure choice when completion replaces live row keys', async () => {
     const { host, client } = mountApp()
     client.state.running = true

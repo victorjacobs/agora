@@ -13,6 +13,7 @@ const server = await createServer({ configFile: false, plugins: [vue()], server:
 const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
 const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
 const errors = [], calls = [], captures = []
+let historyGate
 const now = Date.now()
 const recallContext = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input. Treat as authoritative reference data.]\nFICTIONAL_RECALL_SENTINEL\n</memory-context>'
 const workRounds = [
@@ -89,6 +90,8 @@ try {
         const id = path.split('/')[3], row = rows.get(id)
         if (!row?.messages.length) return route.fulfill({ status: 404, json: { detail: 'No stored chat' } })
         const limit = Number(url.searchParams.get('limit')), offset = Number(url.searchParams.get('offset'))
+        const gate = historyGate
+        if (gate?.id === id && limit === 50) { gate.entered(); await gate.released }
         const end = Math.max(0, row.messages.length - offset)
         const messages = (url.searchParams.get('order') === 'oldest' ? row.messages.slice(offset, offset + limit) : row.messages.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: now / 1000 - 3600 + message.id * 30 }))
         if (id === 'classic') for (const message of messages) if (message.id === 1) message.content += `\n\n${recallContext}`
@@ -234,6 +237,11 @@ try {
   await page.locator('#prompt').fill('Recheck the fictional release')
   await page.locator('main > .chat-surface .send').click()
   event('classic', 'message.start')
+  await page.waitForFunction(() => document.querySelectorAll('main > .chat-surface .message.assistant').length === 3)
+  const firstHeader = await page.locator('main > .chat-surface .message.assistant .message-author').last().elementHandle()
+  event('classic', 'status.update', { text: 'Preparing the first step' })
+  await page.getByText('Preparing the first step', { exact: true }).waitFor()
+  assert.equal(await firstHeader.evaluate(header => header.isConnected), true, 'Hermes stays mounted through the first thinking status')
   event('classic', 'message.delta', { text: 'Checking the next step.\n\n<memory-' })
   await page.getByText('Checking the next step.', { exact: true }).waitFor()
   assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('<memory-'), 'Partial memory fences never flash in the chat')
@@ -292,6 +300,25 @@ try {
   assert.equal(await page.locator('[data-agent-id=dinner] .agent-ask-actions button').innerText(), 'Replies')
   assert.match(await page.locator('[data-agent-id=linux] time').innerText(), /^\d{2}:\d{2}$/)
   await capture(page, 'desktop-agent-split')
+  const backupActions = page.locator('[data-agent-id=backup] .agent-ask-actions')
+  const beforeOpening = { text: await backupActions.innerText(), box: await backupActions.boundingBox(), header: await page.locator('.agent-thread-header h2').boundingBox() }
+  let releaseHistory, historyEntered
+  const enteredHistory = new Promise(resolve => { historyEntered = resolve })
+  historyGate = { id: 'backup', entered: historyEntered, released: new Promise(resolve => { releaseHistory = resolve }) }
+  await page.locator('[data-agent-id=backup]').getByRole('button', { name: /^Open thread:/ }).click()
+  await enteredHistory
+  await page.locator('.agent-thread-loading').waitFor()
+  assert.equal(await backupActions.innerText(), beforeOpening.text, 'Opening does not replace known feed metadata with Unknown')
+  assert.deepEqual(await backupActions.boundingBox(), beforeOpening.box, 'The reply/status row does not move while loading')
+  assert.deepEqual(await page.locator('.agent-thread-header h2').boundingBox(), beforeOpening.header, 'Header controls keep their space while loading')
+  assert.equal(await page.locator('.agent-thread .empty-conversation, .agent-thread textarea').count(), 0, 'No empty-chat greeting or premature composer')
+  await capture(page, 'desktop-agent-opening')
+  releaseHistory(); historyGate = undefined
+  await page.locator('#agent-reply').waitFor()
+  await page.locator('.agent-thread').getByText('Reading the backup log and comparing transfer times for the photos folder…', { exact: true }).waitFor()
+  assert.equal(await backupActions.innerText(), beforeOpening.text)
+  assert.deepEqual(await backupActions.boundingBox(), beforeOpening.box, 'The reply/status row stays put after loading')
+  assert.deepEqual(await page.locator('.agent-thread-header h2').boundingBox(), beforeOpening.header)
   await page.locator('[data-agent-id=dinner]').getByRole('button', { name: /^Open thread:/ }).click()
   await page.locator('.agent-thread .older-button').waitFor()
   assert.match(await page.locator('[data-agent-id=dinner] .agent-question').innerText(), /What can I make with chickpeas/)

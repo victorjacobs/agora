@@ -47,6 +47,12 @@ Original asks are cached from accepted submissions or the oldest stored row,
 never replaced by a later followup from a partial history window. Actual chat
 turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
 
+Opening a thread retains known feed counts/roster status and the thread header's
+control positions. Cold history reads show a compact loading state, not an empty
+chat; warm recovery retains its transcript. Genuine disconnections still show
+Unknown. Empty live assistant rows remain mounted through early thinking/status
+updates, independently of whether reasoning text has arrived.
+
 Classic chat and Agent use the same compact, one-line, auto-growing composer.
 Model/reasoning controls remain available in classic chat and the Agent root;
 thread replies keep their settings-free inline layout. Compact sizing is the

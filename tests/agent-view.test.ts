@@ -3,26 +3,66 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import AgentView from '../src/AgentView.vue'
 import { AgentChannel, agentChannelState } from '../src/hermes/agent-channel'
 import { initialState, type ChatClient } from '../src/hermes/chat'
+import { deferred } from './helpers/deferred'
 
 let cleanup = () => {}
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
-function fixture() {
+function fixture(make?: () => ChatClient) {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
   const state = reactive(agentChannelState())
+  const channel = new AgentChannel(state, undefined, make)
+  channel.scope('https://hermes.test', 'alice', 'work')
   state.loaded = true
   state.entries = [{ id: 'root', order: 1, created: Date.UTC(2026, 11, 4, 17, 5), ask: 'Original first ask', replyCount: 3 }]
-  const channel = new AgentChannel(state)
-  const open = vi.spyOn(channel, 'open').mockResolvedValue()
+  const open = vi.spyOn(channel, 'open')
+  if (!make) open.mockResolvedValue()
   const host = document.createElement('div'); document.body.append(host)
   const app = createApp({ render: () => h(AgentView, { channel, state, mobile: false, keyboardVisible: false, active: true, status: () => 'working' }) })
   app.mount(host)
   cleanup = () => { app.unmount(); host.remove(); channel.dispose() }
   return { state, host, channel, open }
 }
+it('keeps feed metadata stable during cold and warm thread opening without flashing an empty chat', async () => {
+  let loading = deferred<void>()
+  const child = reactive(initialState())
+  Object.assign(child, { connection: 'ready', principal: 'alice', endpoint: 'https://hermes.test', profile: 'work', launchProfile: 'work' })
+  const client = { state: child, start: vi.fn(async () => {}), dispose: vi.fn(), canSend: () => false, canSteer: () => false, open: vi.fn(async () => {
+    child.selected = 'root'; child.connection = 'recovering'
+    await loading.promise
+    child.messages = [
+      { key: 'root', role: 'user', text: 'Original first ask' },
+      { key: 'answer', role: 'assistant', text: 'First answer' },
+      { key: 'followup', role: 'user', text: 'Followup' },
+      { key: 'last', role: 'assistant', text: 'Last answer' },
+    ]
+    child.historyOffset = 4; child.runtime = 'runtime'; child.connection = 'ready'
+  }) } as unknown as ChatClient
+  const { host, state, channel } = fixture(() => client)
+  host.querySelector<HTMLButtonElement>('.agent-ask-actions button')!.click()
+  await vi.waitFor(() => expect(client.open).toHaveBeenCalledOnce())
+  expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toBe('Running')
+  expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('3 replies')
+  expect(host.querySelector('.agent-thread-loading')?.textContent).toBe('Opening thread…')
+  expect(host.querySelector('.agent-thread .empty-conversation, .agent-thread textarea')).toBeNull()
+  expect(host.querySelector<HTMLButtonElement>('.agent-thread-header button:last-child')?.disabled).toBe(true)
+  loading.resolve(); await vi.waitFor(() => expect(child.connection).toBe('ready')); await nextTick()
+  expect(host.querySelector('.agent-thread textarea')).not.toBeNull()
+  channel.close(); await nextTick()
+  state.entries[0]!.replyCount = undefined
+  loading = deferred<void>()
+  host.querySelector<HTMLButtonElement>('.agent-ask-actions button')!.click()
+  await vi.waitFor(() => expect(client.open).toHaveBeenCalledTimes(2))
+  expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('3 replies')
+  expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toBe('Running')
+  expect(host.querySelector('.agent-thread')?.textContent).toContain('Last answer')
+  expect(host.querySelector('.agent-thread-loading')).toBeNull()
+  loading.resolve()
+})
 it('renders only the original ask and an accessible reply link, never answer excerpts or later partial-window questions', async () => {
   const { host, state, open } = fixture()
   const child = reactive(initialState())
-  Object.assign(child, { connection: 'ready', hasOlder: true, messages: [
+  Object.assign(child, { connection: 'ready', selected: 'root', hasOlder: true, messages: [
     { key: 'later', role: 'user', text: 'A later followup' },
     { key: 'answer', role: 'assistant', text: 'Private full assistant answer' },
   ] })

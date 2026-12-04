@@ -25,7 +25,7 @@ const composerPointer = window.matchMedia('(pointer: coarse)')
 const following = ref(true)
 const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
-const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, showingThinking.value))
+const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, props.state.running))
 const activeTurnKey = computed(() => {
   const latest = displayedItems.value.at(-1)
   return props.state.running && latest?.kind === 'turn' && latest.turn.role === 'assistant' ? latest.key : undefined
