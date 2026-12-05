@@ -30,14 +30,14 @@ const showingThinking = computed(() => props.state.running && !props.state.compr
 const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, props.state.running))
 const daySeparators = computed(() => timelineDays(displayedItems.value))
 const activeTurnKey = computed(() => {
-  const latest = displayedItems.value.at(-1)
+  const latest = displayedItems.value.findLast(item => item.kind === 'turn')
   return props.state.running && latest?.kind === 'turn' && latest.turn.role === 'assistant' ? latest.key : undefined
 })
 const activityChoices = reactive(new Map<string, boolean>())
 watch(() => [props.state.selected, props.state.profile], () => activityChoices.clear(), { flush: 'sync' })
 // Completion reloads history with durable row keys; keep only a proven same-boundary choice.
 watch(displayedItems, (items, previous) => {
-  const latest = items.at(-1), prior = previous.at(-1)
+  const latest = items.findLast(item => item.kind === 'turn'), prior = previous.findLast(item => item.kind === 'turn')
   if (latest?.kind !== 'turn' || latest.turn.role !== 'assistant' || prior?.kind !== 'turn' || prior.turn.role !== 'assistant' || latest.key === prior.key || !activityChoices.has(prior.key)) return
   const boundary = (rows: typeof items) => rows.findLast(row => row.kind === 'turn' && row.turn.role !== 'assistant')
   const nextBoundary = boundary(items), oldBoundary = boundary(previous)

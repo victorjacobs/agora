@@ -60,6 +60,8 @@ sign-in. Agora provides the chat interface.
 - A conversation switcher from the sidebar's magnifier or **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
   Enter to open, and Escape to close.
 - Expandable tool activity and background-task progress, results, and errors.
+  Subagents use a single collapsed line per task group, with active/problem counts
+  always visible and full goals, tool progress and literal results on expansion.
   Running tasks stay above the composer; finished tasks remain in the transcript.
   The existing saved delegation-result renderer predates this fix. Historical
   placement uses exact final-unit envelopes, not just a shared batch ID: early

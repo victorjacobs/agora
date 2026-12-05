@@ -55,8 +55,16 @@ rows.get('dinner').messages.push(...Array.from({ length: 60 }, (_, index) => ({ 
 let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 const owners = new Map()
+const syntheticSubagents = new Map()
 const pending = new Map()
-const event = (id, type, payload = {}) => owners.get(id)?.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: `runtime-${id}`, seq: ++sequence, payload } }))
+const event = (id, type, payload = {}) => {
+  if (['subagent.start', 'subagent.progress', 'subagent.complete'].includes(type)) {
+    const roster = syntheticSubagents.get(id) || []
+    const previous = roster.find(row => row.subagent_id === payload.subagent_id)
+    syntheticSubagents.set(id, [...roster.filter(row => row.subagent_id !== payload.subagent_id), ...(type === 'subagent.complete' ? [] : [{ ...previous, ...payload, status: 'running', last_tool: payload.tool_name || previous?.last_tool }])])
+  }
+  owners.get(id)?.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: `runtime-${id}`, seq: ++sequence, payload } }))
+}
 const finish = (id, text) => {
   const row = rows.get(id); row.running = false; row.messages.push({ id: row.messages.length + 1, role: 'assistant', content: text })
   event(id, 'message.start'); event(id, 'message.delta', { text }); event(id, 'message.complete', { text })
@@ -134,7 +142,7 @@ try {
           assert.equal(ws, owners.get(request.params.session_id.replace('runtime-', '')), 'Input answer must use the exact owning controller transport')
           pending.delete(call.params.id); result = { status: 'ok' }
         }
-        else if (call.method === 'subagent.list') result = { subagents: [] }
+        else if (call.method === 'subagent.list') result = { subagents: syntheticSubagents.get(call.params.session_id.replace('runtime-', '')) || [] }
         else if (call.method === 'process.list') result = { processes: [] }
         else if (call.method === 'model.options') result = { model: 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1'] }] }
         else if (call.method === 'config.get') result = { value: 'high' }
@@ -294,6 +302,29 @@ try {
   await liveLog.locator('.activity-entry > summary').last().click()
   await capture(page, 'desktop-classic-active-operation')
   event('classic', 'tool.complete', { tool_id: 'recheck-tests', name: 'terminal', result: '24 tests passed.', duration_s: 1.4, summary: 'Checks passed' })
+  const taskGoal = 'Compare the release notes with every changed file and preserve the original result text for the final review.'
+  event('classic', 'subagent.start', { subagent_id: 'ui-review', goal: taskGoal, model: 'fixture-review' })
+  event('classic', 'subagent.start', { subagent_id: 'ui-tests', goal: 'Run the focused checks', parent_id: 'ui-review', model: 'fixture-checks' })
+  const taskStrip = page.locator('.pinned-tasks .background-tasks')
+  await taskStrip.waitFor()
+  const taskGroup = taskStrip.locator(':scope > details')
+  assert.equal(await taskGroup.evaluate(node => node.open), false, 'Live subagents begin as one collapsed disclosure')
+  assert.ok((await taskStrip.boundingBox()).height <= 36, 'Two live subagents occupy a single compact desktop line')
+  await capture(page, 'desktop-subagents-collapsed')
+  await taskGroup.locator(':scope > summary').focus()
+  await taskGroup.locator(':scope > summary').press('Enter')
+  const taskRow = taskStrip.locator('li').filter({ hasText: taskGoal })
+  await taskRow.locator(':scope > details > summary').click()
+  event('classic', 'subagent.progress', { subagent_id: 'ui-review', tool_count: 7, tool_name: 'read_file' })
+  await taskRow.getByText('7 tool calls', { exact: true }).waitFor()
+  assert.equal(await taskGroup.evaluate(node => node.open), true, 'An explicit open choice survives progress updates')
+  await capture(page, 'desktop-subagents-expanded')
+  await taskGroup.locator(':scope > summary').click()
+  event('classic', 'subagent.complete', { subagent_id: 'ui-tests', status: 'failed', summary: 'Fictional check failure. No files were written.' })
+  await page.locator('.transcript .background-tasks > details > summary').filter({ hasText: /failed/i }).waitFor()
+  event('classic', 'subagent.complete', { subagent_id: 'ui-review', status: 'completed', summary: 'The exact review result is retained.\nNo release settings changed.' })
+  await taskStrip.waitFor({ state: 'detached' })
+  await capture(page, 'desktop-subagents-finished')
   const classic = rows.get('classic')
   classic.messages.push(
     { role: 'assistant', content: 'The notes are unchanged. Re-running the checks.', reasoning: 'Compare the current notes with the checked version.' },
@@ -490,6 +521,18 @@ try {
     return { footerBottom: footer.bottom, threadBottom: thread.getBoundingClientRect().bottom }
   })
   assert.ok(Math.abs(pinnedComposer.footerBottom - pinnedComposer.threadBottom) < 1, 'Mobile short-thread composer is pinned to the bottom, not placed after its messages')
+  event('backup', 'subagent.start', { subagent_id: 'mobile-a', goal: 'Check the backup manifest and compare every photos-folder transfer with the archived log', model: 'fixture-review' })
+  event('backup', 'subagent.start', { subagent_id: 'mobile-b', goal: 'Verify the transfer totals', model: 'fixture-checks' })
+  const phoneTasks = phone.locator('.agent-thread .pinned-tasks .background-tasks')
+  await phoneTasks.waitFor()
+  assert.ok((await phoneTasks.boundingBox()).height <= 52, 'Multiple mobile subagents use one compact strip')
+  const phoneTaskSummary = phoneTasks.locator(':scope > details > summary')
+  assert.ok((await phoneTaskSummary.boundingBox()).height >= 44, 'The mobile disclosure has a full touch target')
+  await capture(phone, 'mobile-subagents-collapsed')
+  await phoneTaskSummary.click()
+  await phoneTasks.locator('li > details > summary').first().click()
+  await capture(phone, 'mobile-subagents-expanded')
+  await phoneTaskSummary.click()
   await capture(phone, 'mobile-short-thread-bottom-composer')
   await phone.setViewportSize({ width: 390, height: 540 })
   await phone.waitForFunction(() => Math.abs(document.querySelector('.agent-thread .composer-footer').getBoundingClientRect().bottom - window.visualViewport.height) < 1)

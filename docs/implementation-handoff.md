@@ -47,6 +47,24 @@ fictional multi-round reasoning/tool fixtures in classic chat and the shared Age
 thread, desktop collapsed/expanded/running captures and mobile completed captures.
 It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
 
+## Compact subagent disclosures
+
+`BackgroundTasks` uses one borderless, initially collapsed Subagents disclosure
+per existing task group. Its summary distinguishes active (including queued and
+starting), failed, unknown, interrupted and completed counts. Disconnected cached
+activity is unknown, not live. Connection/read errors remain flagged when closed.
+Expanding shows one-line child summaries; each child expands to its full goal,
+model, tool/count/nesting metadata and exact literal result or error text. Native
+keyboard controls, stable child keys, coarse-pointer 44px targets and reduced
+motion are retained. The existing pinned-work height cap still bounds expansion.
+
+No task identity, result suppression or historical placement contracts changed.
+Trailing task strips do not end the foreground assistant turn: live Activity and
+its open choice follow the last actual turn through saved-history key replacement.
+The recovery browser fixture now uses a real 500-raw-row capped window and current
+profile/pin APIs, and still checks missing/cold results, early-warning siblings,
+quoted result delimiters, reconnect, navigation and exact stored placement.
+
 ## Experimental Agent view
 
 Confirmed Agent membership filters ordinary sidebar groups and the switcher while

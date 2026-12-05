@@ -14,6 +14,7 @@ const messages = [
   { id: 6, role: 'assistant', content: 'Latest unrelated reply' },
 ]
 let bounded = true
+const hiddenPadding = Array.from({ length: 498 }, (_, index) => ({ id: index + 1000, role: 'system', content: 'Fictional hidden history row', display_kind: 'hidden' }))
 let roster = [
   { subagent_id: 'child-a', delegation_id: 'batch-a', status: 'completed', goal: 'Roster child A' },
   { subagent_id: 'child-b', delegation_id: 'batch-b', status: 'failed', goal: 'Roster child B' },
@@ -23,6 +24,16 @@ let socket
 const calls = [], errors = [], historyReads = []
 const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 const event = (type, payload) => socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: 'runtime-work-a', seq: ++sequence, payload } }))
+async function revealGroups(container) {
+  for (const details of await container.locator('.background-tasks > details').all()) {
+    if (!await details.evaluate(node => node.open)) await details.locator(':scope > summary').click()
+  }
+}
+async function revealTask(row) {
+  for (const details of await row.locator('details').all()) {
+    if (!await details.evaluate(node => node.open)) await details.locator(':scope > summary').click()
+  }
+}
 let browser
 try {
   await server.listen()
@@ -34,13 +45,21 @@ try {
     let result
     if (url.pathname === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
     else if (url.pathname === '/api/status') result = { auth_required: false }
+    else if (url.pathname === '/api/profiles/active') result = { current: 'work' }
+    else if (url.pathname === '/api/agora/push') result = { configured: false }
     else if (url.pathname === '/api/sessions') result = { sessions: [{ id: 'a', title: 'Delegation chat', profile: 'work' }, { id: 'b', title: 'Other chat', profile: 'work' }], total: 2 }
+    else if (/^\/api\/sessions\/[ab]$/.test(url.pathname) && route.request().method() === 'GET') {
+      const id = url.pathname.split('/')[3]
+      result = { id, profile: 'work', title: id === 'a' ? 'Delegation chat' : 'Other chat', pinned: false }
+    }
     else if (/^\/api\/sessions\/[^/]+\/messages$/.test(url.pathname)) {
       const id = url.pathname.split('/')[3]
       const offset = Number(url.searchParams.get('offset') || 0)
       historyReads.push({ id, offset })
-      const rows = id === 'b' ? [{ id: 10, role: 'user', content: 'Other chat only' }] : bounded ? offset ? messages.slice(0, 4) : messages.slice(4) : messages
-      result = { session_id: id, profile: 'work', messages: rows, pagination: { returned: rows.length, offset, limit: bounded && id === 'a' && !offset ? 2 : 50 } }
+      const source = id === 'b' ? [{ id: 10, role: 'user', content: 'Other chat only' }] : bounded ? [...messages.slice(0, 4), ...hiddenPadding, ...messages.slice(4)] : messages
+      const end = Math.max(0, source.length - offset)
+      const rows = source.slice(Math.max(0, end - 50), end)
+      result = { session_id: id, profile: 'work', messages: rows, pagination: { returned: rows.length, offset, limit: 50 } }
     } else throw new Error(`Unexpected API: ${url.pathname}`)
     await route.fulfill({ json: result })
   })
@@ -64,6 +83,8 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   await page.goto(`${origin}/?session=a`)
   const transcript = page.locator('.transcript .conversation-width')
+  await transcript.locator('.background-tasks').waitFor()
+  await revealGroups(transcript)
   await transcript.getByText('Roster child A', { exact: true }).waitFor()
   assert.equal(await transcript.evaluate(node => node.querySelector('.background-tasks').compareDocumentPosition(node.querySelector('.message')) & Node.DOCUMENT_POSITION_FOLLOWING), 4, 'Missing history must leave roster cards before the loaded transcript, not at the latest reply')
   await page.getByRole('button', { name: '↑ Load older messages' }).click()
@@ -74,10 +95,11 @@ try {
   assert.equal(await transcript.locator('.background-tasks').count(), 1, 'An unindexed cold batch child must remain visible: aggregate metadata cannot prove coverage')
   event('subagent.complete', { subagent_id: 'child-a', delegation_id: 'batch-a', task_index: 0, goal: 'Roster child A', status: 'completed', summary: 'Successful check A.' })
   const indexed = transcript.locator('.background-tasks li').filter({ has: page.getByText('Roster child A', { exact: true }) })
-  await indexed.getByText('Result', { exact: true }).click()
+  await revealGroups(transcript)
+  await revealTask(indexed)
   assert.equal(await indexed.locator('pre').textContent(), 'Successful check A.')
   assert.equal(await transcript.locator('.background-tasks').count(), 1, 'Even indexed batch children remain: unescaped text cannot authenticate result boundaries')
-  assert.equal(historyReads.some(read => read.offset === 2), true)
+  assert.equal(historyReads.some(read => read.offset === 500), true, 'Manual pagination advances the full raw cursor past the capped initial window')
   await transcript.locator('.task-result > summary').first().click()
   assert.match(await transcript.locator('.task-result').first().innerText(), /2 tasks · 1 completed · 1 failed/)
   assert.equal(await transcript.locator('.task-result pre').first().textContent(), messages[1].content)
@@ -126,7 +148,8 @@ try {
   for (const [task_index, goal] of waveGoals.entries()) event('subagent.start', { subagent_id: `wave-${task_index}`, delegation_id: 'warning-wave', task_index, goal })
   event('subagent.complete', { subagent_id: 'wave-0', delegation_id: 'warning-wave', task_index: 0, goal: waveGoals[0], status: 'failed', summary: 'Wave error' })
   event('subagent.complete', { subagent_id: 'wave-1', delegation_id: 'warning-wave', task_index: 1, goal: waveGoals[1], status: 'completed', summary: 'Unique successful sibling result' })
-  await transcript.getByText(waveGoals[1], { exact: true }).waitFor()
+  await transcript.locator('.background-tasks .task-goal').filter({ hasText: waveGoals[1] }).waitFor({ state: 'attached' })
+  await revealGroups(transcript)
   messages.push(
     { id: 7, role: 'assistant', content: 'Streaming before completion. Streaming after completion.' },
     { id: 8, role: 'user', content: '[ASYNC DELEGATION TASK FAILED — warning-wave, task 1/4]\nOne subagent in a background fan-out you dispatched has failed while its siblings are still running. The batch\'s consolidated results will still arrive when the last sibling finishes; this is an early warning so you can re-dispatch or investigate now instead of then.\nTask: Failed wave child\nStatus: failed   Duration: 1s\nError: Wave error', display_kind: 'async_delegation_complete', display_metadata: { delegation_id: 'warning-wave', task_count: 1, completed_count: 0, failed_count: 1, display_text: 'Failed: Failed wave child' } },
@@ -138,14 +161,17 @@ try {
     await page.getByText('Other chat only', { exact: true }).waitFor()
     await page.locator('.session-row').filter({ hasText: 'Delegation chat' }).locator('button.session').click()
     await transcript.getByText('Unrelated reply after early warning', { exact: true }).waitFor()
+    await revealGroups(transcript)
+    await revealGroups(page.locator('.pinned-tasks'))
   }
   await reopen()
   const success = transcript.locator('.background-tasks li').filter({ has: page.getByText(waveGoals[1], { exact: true }) })
   await success.waitFor()
-  await success.getByText('Result', { exact: true }).click()
+  await revealTask(success)
   assert.equal(await success.locator('pre').textContent(), 'Unique successful sibling result', 'Early warning must not erase sibling-only output')
   const unknown = transcript.locator('.background-tasks li').filter({ has: page.getByText(waveGoals[2], { exact: true }) })
-  await unknown.getByText('No longer in live roster', { exact: true }).waitFor()
+  await revealTask(unknown)
+  assert.match(await unknown.innerText(), /unknown|no longer in live roster/i)
   assert.equal(await unknown.locator('pre').count(), 0, 'Unknown outcome must remain unknown without an invented summary')
   await page.locator('.pinned-tasks').getByText(waveGoals[3], { exact: true }).waitFor()
   const warningOrder = await transcript.locator(':scope > .message, :scope > .background-tasks').evaluateAll(nodes => nodes.map(node => node.textContent))
@@ -174,14 +200,15 @@ try {
   for (const [index, fixture] of quotedCases.entries()) {
     const id = `quoted-${index}`
     event('subagent.complete', { subagent_id: id, delegation_id: id, task_index: fixture.batch ? 1 : 0, goal: `Retained ${fixture.label}`, status: 'completed', summary: 'Client-only result' })
-    await transcript.getByText(`Retained ${fixture.label}`, { exact: true }).waitFor()
+    await transcript.locator('.background-tasks .task-goal').filter({ hasText: `Retained ${fixture.label}` }).waitFor({ state: 'attached' })
+    await revealGroups(transcript)
     messages.push({ id: 11 + index, role: 'user', content: `[ASYNC DELEGATION ${fixture.batch ? 'BATCH ' : ''}COMPLETE — ${id}]\n${fixture.body}`, display_kind: 'async_delegation_complete', display_metadata: { delegation_id: id, task_count: 1, completed_count: 1, failed_count: 0, display_text: `Quoted ${fixture.label} final` } })
   }
   await reopen()
   await page.waitForFunction(() => document.querySelectorAll('.completion-notice').length === 8)
   for (const fixture of quotedCases) {
     const retained = transcript.locator('.background-tasks li').filter({ has: page.getByText(`Retained ${fixture.label}`, { exact: true }) })
-    await retained.getByText('Result', { exact: true }).click()
+    await revealTask(retained)
     assert.equal(await retained.locator('pre').textContent(), 'Client-only result', `${fixture.label} must not suppress the client card`)
     const order = await transcript.locator(':scope > .message, :scope > .background-tasks').evaluateAll(nodes => nodes.map(node => node.textContent))
     const noticeIndex = order.findIndex(text => text.includes(`Quoted ${fixture.label} final`))

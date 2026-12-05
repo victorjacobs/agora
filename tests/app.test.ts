@@ -759,13 +759,14 @@ describe('chat interface', () => {
     expect(host.querySelector('.message.assistant .message-author')).toBe(author)
   })
 
-  it('retains the activity disclosure choice when completion replaces live row keys', async () => {
+  it.each([false, true])('retains the activity disclosure choice through history keys with a trailing task group: %s', async trailingTask => {
     const { host, client } = mountApp()
     client.state.running = true
     client.state.messages = [
       { key: 'user', rowId: 1, role: 'user', text: 'Check the fixture' },
       { key: 'live', role: 'assistant', text: 'Checking.', reasoning: { text: 'Reviewing the fixture', active: true } },
     ]
+    if (trailingTask) client.state.tasks = [{ key: 'finished-child', goal: 'Review a part of the fixture', status: 'completed', summary: 'Child result', completedAfter: { key: 'live', role: 'assistant', text: 'Checking.' } }]
     await nextTick()
     host.querySelector<HTMLDetailsElement>('.turn-activity')!.querySelector('summary')!.click()
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -1124,7 +1125,7 @@ describe('chat interface', () => {
     expect(panel.textContent).toContain('Check logs <img src=x>')
     expect(panel.textContent).toContain('2 tool calls')
     expect(panel.querySelector('img')).toBeNull()
-    expect(panel.textContent).toContain('1 running')
+    expect(panel.textContent).toContain('1 active')
     client.state.tasks = [{ key: 'child', goal: 'Check logs', status: 'failed', summary: '<script>danger()</script>' }]
     client.state.messages = [{ key: 'notice', role: 'user', kind: 'async_delegation_complete', text: 'Result evidence', metadata: { display_text: 'Logs checked', task_count: 1, completed_count: 0, failed_count: 1 } }]
     await nextTick()
