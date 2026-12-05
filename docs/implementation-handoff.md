@@ -24,6 +24,13 @@ stored epoch-second `timestamp` field. Agent feed times also use 24-hour time.
 Missing/invalid historical times stay absent; opening a chat never invents arrival
 times for old rows or recovered inflight snapshots. The date is in the tooltip.
 
+Classic chats and shared Agent threads also show the Agent feed's thin date
+separator before the first dated turn and when its local calendar day changes.
+Headings include the year and use the same turn timestamp as the
+time gutter. Tool/progress blocks do not split an assistant turn at midnight;
+undated history and task cards do not invent dates. Separators are display-only,
+so raw history offsets, task anchors and Activity grouping remain unchanged.
+
 Steers use the ordinary user row: the sender, muted `(steer)` modifier and first
 sentence share a line. The modifier is part of the author header, not a separate
 kind block that pushes the message downward; saved display text remains literal.
@@ -65,7 +72,11 @@ updates, independently of whether reasoning text has arrived.
 
 Classic chat and Agent use the same compact, one-line, auto-growing composer.
 Model/reasoning controls remain available in classic chat and the Agent root;
-thread replies keep their settings-free inline layout. Compact sizing is the
+thread replies remain settings-free, inline after the messages on desktop and
+bottom-pinned with a separately scrolling transcript on mobile. `inline-flow`
+controls desktop scrolling independently of the compact `inline-reply` styling.
+Browser checks cover short/long threads, expanded drafts and reduced viewport
+height; physical iOS keyboard acceptance remains unverified. Compact sizing is the
 shared default, not an Agent-only mode.
 
 History keeps the 50-raw-row API contract and backfills toward 20 visible

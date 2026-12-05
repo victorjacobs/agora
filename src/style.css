@@ -257,11 +257,11 @@ dialog input { margin-top: 8px; }
 }
 .chat-surface { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .chat-scroll { display: contents; }
-.inline-reply .chat-scroll { display: block; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.inline-reply .transcript { overflow: visible; flex: none; }
-.inline-reply .transcript > .conversation-width { padding-bottom: 0; }
+.inline-flow .chat-scroll { display: block; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.inline-flow .transcript { overflow: visible; flex: none; }
+.inline-flow .transcript > .conversation-width { padding-bottom: 0; }
 .inline-reply .transcript .message:last-child { margin-bottom: 12px; }
-.inline-reply > .jump-latest { bottom: 12px; z-index: 2; }
+.inline-flow > .jump-latest { bottom: 12px; z-index: 2; }
 .chat-surface .composer-settings { flex-wrap: nowrap; }
 .chat-surface .composer-settings .setting-control { flex: 1; min-width: 0; }
 .chat-surface .composer-settings select { width: 100%; max-width: none; }
@@ -288,7 +288,7 @@ dialog input { margin-top: 8px; }
 .agent-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .agent-channel { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .agent-feed { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 32px; }
-.agent-day { color: var(--muted); font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin: 0 0 20px; }
+.agent-day, .chat-day { color: var(--muted); font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin: 0 0 20px; }
 .agent-ask { position: relative; max-width: 790px; margin: 0 auto 14px; padding: 3px 0; }
 .agent-ask.selected::before { content: ''; position: absolute; left: -14px; top: 0; bottom: 0; border-left: 2px solid var(--primary); }
 .agent-byline { display: inline; margin-right: 8px; }

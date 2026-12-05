@@ -39,9 +39,9 @@ describe('chat interface', () => {
   it('keeps thread replies inline and settings-free while retaining named messages and classic settings', async () => {
     const state = reactive(initialState())
     Object.assign(state, { connection: 'ready', authRequired: true, identity: 'Victor', selected: 'thread', profile: 'work', messages: [{ key: 'ask', role: 'user', text: 'A focused question' }, { key: 'reply', role: 'assistant', text: 'A focused answer' }] })
-    const client = new ChatClient(state), inline = ref(true)
+    const client = new ChatClient(state), inline = ref(true), mobile = ref(false)
     const host = document.createElement('div'); document.body.append(host)
-    const app = createApp(() => h(ChatSurface, { state, chat: client, mobile: false, inlineReply: inline.value }))
+    const app = createApp(() => h(ChatSurface, { state, chat: client, mobile: mobile.value, inlineReply: inline.value }))
     app.mount(host)
     cleanup = () => { app.unmount(); client.dispose(); host.remove() }
     await nextTick()
@@ -52,6 +52,14 @@ describe('chat interface', () => {
     expect(scroll.contains(host.querySelector('.transcript'))).toBe(true)
     expect(scroll.contains(host.querySelector('.composer-footer'))).toBe(true)
     expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('1')
+    expect(host.querySelector('.inline-flow')).not.toBeNull()
+    mobile.value = true
+    await nextTick()
+    expect(host.querySelector('.inline-flow')).toBeNull()
+    expect(host.querySelector('.transcript')?.getAttribute('aria-label')).toBe('Chat messages')
+    expect(host.querySelector('.transcript')?.getAttribute('tabindex')).toBe('0')
+    expect(host.querySelector('select[aria-label="Model"]')).toBeNull()
+    expect(host.querySelector('.inline-reply')).not.toBeNull()
     inline.value = false
     await nextTick()
     expect(host.querySelector('select[aria-label="Model"]')).not.toBeNull()

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ConversationTurn } from './hermes/transcript'
+import { turnDate } from './hermes/message-time'
 import MarkdownMessage from './MarkdownMessage.vue'
 import TurnActivity from './TurnActivity.vue'
 import { generatedImage } from './hermes/media'
@@ -9,10 +10,8 @@ const props = defineProps<{ turn: ConversationTurn; thinking: boolean; running?:
 const author = computed(() => props.turn.role === 'user' ? props.userName || 'You' : props.turn.role === 'assistant' ? 'Hermes' : '')
 const steer = computed(() => props.turn.role === 'user' && props.turn.blocks.some(block => block.kind === 'text' && block.message.kind === 'steer'))
 const timestamp = computed(() => {
-  const block = props.turn.blocks.find(block => block.kind === 'text' && block.message.timestamp !== undefined)
-  if (block?.kind !== 'text' || block.message.timestamp === undefined) return
-  const date = new Date(block.message.timestamp * 1000)
-  if (!Number.isFinite(date.getTime())) return
+  const date = turnDate(props.turn)
+  if (!date) return
   const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
   return { iso: date.toISOString(), label: date.toLocaleTimeString(undefined, time), title: date.toLocaleString(undefined, { ...time, year: 'numeric', month: 'short', day: 'numeric' }) }
 })

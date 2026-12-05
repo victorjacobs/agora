@@ -2,6 +2,7 @@
 import { computed, reactive, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatClient, ChatState } from './hermes/chat'
 import { conversationTimeline } from './hermes/transcript'
+import { timelineDays } from './hermes/message-time'
 import { taskRunning } from './hermes/tasks'
 import { isMemoryApproval } from './hermes/memory'
 import ConversationTurn from './ConversationTurn.vue'
@@ -23,9 +24,11 @@ const slashPicker = ref<InstanceType<typeof SlashCommands>>()
 const composerFocused = ref(false)
 const composerPointer = window.matchMedia('(pointer: coarse)')
 const following = ref(true)
+const inlineScrolling = computed(() => props.inlineReply && !props.mobile)
 const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
 const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, props.state.running))
+const daySeparators = computed(() => timelineDays(displayedItems.value))
 const activeTurnKey = computed(() => {
   const latest = displayedItems.value.at(-1)
   return props.state.running && latest?.kind === 'turn' && latest.turn.role === 'assistant' ? latest.key : undefined
@@ -50,7 +53,7 @@ const activeProcesses = computed(() => props.state.processes.filter(process => p
 const displayedRequests = computed(() => props.state.requests)
 const displayedApprovals = computed(() => props.state.approvals.filter(approval => !props.state.requests.some(request => request.method === 'approval' && approval.request_id && request.params.request_id === approval.request_id)))
 const actionsDisabled = computed(() => props.disabled || props.state.connection !== 'ready' || props.state.actionPending || props.state.settingsPending)
-function scrollElement() { return props.inlineReply ? scrolling.value : transcript.value }
+function scrollElement() { return inlineScrolling.value ? scrolling.value : transcript.value }
 function trackScroll() { const element = scrollElement(); if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
 async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element) element.scrollTop = element.scrollHeight; following.value = true }
 async function loadOlder() { const element = scrollElement(), height = element?.scrollHeight || 0, top = element?.scrollTop || 0; following.value = false; await props.chat.older(); await nextTick(); if (element) element.scrollTop = top + element.scrollHeight - height }
@@ -81,9 +84,9 @@ onMounted(() => window.addEventListener('resize', resizeComposer))
 onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
 </script>
 <template>
-  <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'inline-reply': inlineReply }">
-    <div ref="scrolling" class="chat-scroll" :tabindex="inlineReply ? 0 : undefined" :aria-label="inlineReply ? 'Chat messages' : undefined" @scroll="inlineReply && trackScroll()">
-      <div v-if="!composerOnly" ref="transcript" class="transcript" :tabindex="inlineReply ? undefined : 0" :aria-label="inlineReply ? undefined : 'Chat messages'" @scroll="trackScroll">
+  <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'inline-reply': inlineReply, 'inline-flow': inlineScrolling }">
+    <div ref="scrolling" class="chat-scroll" :tabindex="inlineScrolling ? 0 : undefined" :aria-label="inlineScrolling ? 'Chat messages' : undefined" @scroll="inlineScrolling && trackScroll()">
+      <div v-if="!composerOnly" ref="transcript" class="transcript" :tabindex="inlineScrolling ? undefined : 0" :aria-label="inlineScrolling ? undefined : 'Chat messages'" @scroll="trackScroll">
         <div class="conversation-width">
           <button v-if="state.hasOlder" class="older-button" :disabled="state.olderLoading || state.connection !== 'ready'" @click="loadOlder">{{ state.olderLoading ? 'Loading…' : '↑ Load older messages' }}</button>
           <div v-if="!state.messages.length && !state.running" class="empty-conversation">
@@ -91,6 +94,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
             <p>Bring a wild idea, a stubborn bug, or that thing you’ve been putting off.</p>
           </div>
           <template v-for="item in displayedItems" :key="item.key">
+            <h2 v-if="daySeparators.has(item.key)" class="chat-day"><time :datetime="daySeparators.get(item.key)!.iso">{{ daySeparators.get(item.key)!.label }}</time></h2>
             <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :user-name="userName" :profile="state.profile" :thinking="showingThinking && item.key === activeTurnKey" :running="item.key === activeTurnKey" :status="state.activity" :activity-open="activityChoices.get(item.key) || false" @activity-toggle="activityChoices.set(item.key, $event)" @image-load="scrollToLatest(false)" />
             <BackgroundTasks v-else :tasks="item.tasks" error="" :connected="true" />
           </template>

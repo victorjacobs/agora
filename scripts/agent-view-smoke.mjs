@@ -15,6 +15,13 @@ const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work
 const errors = [], calls = [], captures = []
 let historyGate
 const now = Date.now()
+function fixtureTimestamp(id, rowId) {
+  if (id !== 'classic') return now / 1000 - 3600 + rowId * 30
+  const date = new Date(now)
+  date.setHours(12, 0, 0, 0)
+  if (rowId <= 8) date.setDate(date.getDate() - 1)
+  return date.getTime() / 1000 + rowId * 30
+}
 const recallContext = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input. Treat as authoritative reference data.]\nFICTIONAL_RECALL_SENTINEL\n</memory-context>'
 const workRounds = [
   { role: 'assistant', content: 'I’ll compare the notes with the project files, then check the tests.', reasoning: 'Start with the documented scope and compare it with the source files.' },
@@ -94,7 +101,7 @@ try {
         const gate = historyGate
         if (gate?.id === id && limit === 50) { gate.entered(); await gate.released }
         const end = Math.max(0, row.messages.length - offset)
-        const messages = (url.searchParams.get('order') === 'oldest' ? row.messages.slice(offset, offset + limit) : row.messages.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: now / 1000 - 3600 + message.id * 30 }))
+        const messages = (url.searchParams.get('order') === 'oldest' ? row.messages.slice(offset, offset + limit) : row.messages.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: fixtureTimestamp(id, message.id) }))
         if (id === 'classic') for (const message of messages) if (message.id === 1) message.content += `\n\n${recallContext}`
         result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset, limit } }
       } else { errors.push(`Unexpected fixture API ${path}`); return route.abort() }
@@ -147,6 +154,10 @@ try {
     }
     let turnSpacing
     if (name.endsWith('classic-completed-collapsed')) {
+      const days = await page.locator('main > .chat-surface .chat-day time').evaluateAll(times => times.map(time => time.getAttribute('datetime')))
+      assert.equal(days.length, 2, 'Classic chat has one divider per local calendar day')
+      assert.equal(new Set(days).size, 2, 'Tool/progress rows do not duplicate date dividers')
+      assert.equal(await page.locator('main > .chat-surface .chat-day').first().evaluate(heading => getComputedStyle(heading).borderBottomWidth), '1px', 'Date dividers reuse the Agent separator line')
       turnSpacing = await page.locator('main > .chat-surface .transcript').evaluate(transcript => {
         const turns = [...transcript.querySelectorAll('.message:is(.user, .assistant)')]
         const gaps = turns.slice(1).map((turn, index) => turn.getBoundingClientRect().top - turns[index].getBoundingClientRect().bottom)
@@ -254,7 +265,7 @@ try {
   await assistantTime.waitFor()
   const firstReceivedTime = await assistantTime.getAttribute('datetime')
   assert.ok(firstReceivedTime, 'The first live thinking phase already has a timestamp')
-  const savedUserTime = new Date((now / 1000 - 3600 + rows.get('classic').messages.at(-1).id * 30) * 1000).toISOString()
+  const savedUserTime = new Date(fixtureTimestamp('classic', rows.get('classic').messages.at(-1).id) * 1000).toISOString()
   await page.waitForFunction(expected => [...document.querySelectorAll('main > .chat-surface .message.user .message-time')].at(-1)?.getAttribute('datetime') === expected, savedUserTime)
   const firstHeader = await page.locator('main > .chat-surface .message.assistant .message-author').last().elementHandle()
   event('classic', 'status.update', { text: 'Preparing the first step' })
@@ -472,6 +483,20 @@ try {
   await phone.getByRole('button', { name: 'Close chat switcher', exact: true }).click()
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await phone.getByRole('button', { name: 'Close navigation', exact: true }).click()
+  await phone.locator('[data-agent-id=backup]').getByRole('button', { name: /^Open thread:/ }).click()
+  await phone.locator('#agent-reply').waitFor({ state: 'visible' })
+  const pinnedComposer = await phone.locator('.agent-thread').evaluate(thread => {
+    const footer = thread.querySelector('.composer-footer').getBoundingClientRect()
+    return { footerBottom: footer.bottom, threadBottom: thread.getBoundingClientRect().bottom }
+  })
+  assert.ok(Math.abs(pinnedComposer.footerBottom - pinnedComposer.threadBottom) < 1, 'Mobile short-thread composer is pinned to the bottom, not placed after its messages')
+  await capture(phone, 'mobile-short-thread-bottom-composer')
+  await phone.setViewportSize({ width: 390, height: 540 })
+  await phone.waitForFunction(() => Math.abs(document.querySelector('.agent-thread .composer-footer').getBoundingClientRect().bottom - window.visualViewport.height) < 1)
+  await capture(phone, 'mobile-short-thread-reduced-viewport')
+  await phone.setViewportSize({ width: 390, height: 844 })
+  await phone.waitForFunction(() => Math.abs(document.querySelector('.agent-thread .composer-footer').getBoundingClientRect().bottom - 844) < 1)
+  await phone.getByRole('button', { name: 'Close thread', exact: true }).click()
   await phone.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   await phone.locator('#agent-reply').waitFor({ state: 'visible' })
   assert.equal(await phone.locator('#agent-root').isVisible(), false)
@@ -498,16 +523,17 @@ try {
   await phone.getByRole('button', { name: 'Remove fictional.png', exact: true }).click()
   await phone.locator('#agent-reply').fill('')
   finish('linux', Array.from({ length: 40 }, (_, index) => `Long thread paragraph ${index + 1}.`).join('\n\n'))
-  const threadScroll = phone.locator('.agent-thread .chat-scroll')
+  const threadScroll = phone.locator('.agent-thread .transcript')
   await phone.locator('.agent-thread').getByText('Long thread paragraph 40.', { exact: true }).waitFor()
   await phone.locator('#agent-reply').scrollIntoViewIfNeeded()
   await threadScroll.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')) })
+  assert.ok(Math.abs((await phone.locator('.agent-thread .composer-footer').boundingBox()).y + (await phone.locator('.agent-thread .composer-footer').boundingBox()).height - 844) < 1, 'Scrolling long mobile history leaves the composer at the bottom')
   await phone.locator('.agent-thread .jump-latest').waitFor({ state: 'visible' })
   finish('linux', 'A later update must not pull you away from older messages.')
   await phone.locator('.agent-thread').getByText('A later update must not pull you away from older messages.', { exact: true }).waitFor()
   assert.equal(await threadScroll.evaluate(element => element.scrollTop), 0)
   await phone.locator('.agent-thread .jump-latest').click()
-  await phone.waitForFunction(() => { const element = document.querySelector('.agent-thread .chat-scroll'); return element.scrollHeight - element.scrollTop - element.clientHeight < 2 })
+  await phone.waitForFunction(() => { const element = document.querySelector('.agent-thread .transcript'); return element.scrollHeight - element.scrollTop - element.clientHeight < 2 })
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await phone.getByRole('button', { name: 'Agent', exact: true }).click()
   await phone.getByRole('button', { name: 'Close thread', exact: true }).click()

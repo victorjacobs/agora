@@ -28,8 +28,10 @@ Desktop uses a channel feed and side thread; mobile uses a full-screen thread
 and the same left sidebar, never bottom tabs. Messages use compact, left-aligned
 bold author names inline with the first paragraph (the signed-in display name,
 or “You” when unavailable, and “Hermes” in the blue accent) rather than user bubbles
-or avatars. Rich blocks keep their normal layout. The compact thread reply follows the last
-message in the same scroll area, with no model/reasoning selectors; Agent roots
+or avatars. Rich blocks keep their normal layout. On desktop the compact thread
+reply follows the last message in the same scroll area. On mobile it stays at
+the bottom like classic chat, with an independently scrolling transcript. Thread
+replies have no model/reasoning selectors; Agent roots
 retain those selectors. Classic chats use the same compact, auto-growing textbox
 while retaining their model/reasoning controls.
 Root, reply and classic drafts are
