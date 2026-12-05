@@ -59,6 +59,12 @@ keyboard controls, stable child keys, coarse-pointer 44px targets and reduced
 motion are retained. The existing pinned-work height cap still bounds expansion.
 
 No task identity, result suppression or historical placement contracts changed.
+Internal-notification rows are excluded from history and cached turn display.
+Reconnect snapshots retain their producer-owned `display_kind`/`display_metadata`:
+hidden/internal wakeups never become user messages, while delegation/process results
+remain collapsed result disclosures with their literal evidence. Incoming prompt
+sync tolerates filtered rows without a false sync error. The task-recovery browser
+fixture covers all four inflight kinds with a real parent reply still visible.
 Trailing task strips do not end the foreground assistant turn: live Activity and
 its open choice follow the last actual turn through saved-history key replacement.
 The recovery browser fixture now uses a real 500-raw-row capped window and current
@@ -97,6 +103,10 @@ Browser checks cover short/long threads, expanded drafts and reduced viewport
 height; physical iOS keyboard acceptance remains unverified. Compact sizing is the
 shared default, not an Agent-only mode.
 
+History and Agent root/preview reads request `include_compacted=true`, Hermes's
+deduplicated display transcript (active plus compaction-archived messages, not
+rewound/deleted rows). The default active-only model context can be exhausted even
+when saved older messages exist, incorrectly removing Load older after backfill.
 History keeps the 50-raw-row API contract and backfills toward 20 visible
 user/assistant turns, capped at ten pages per window. Later read failures retain
 successful pages and raw cursors. Same-chat recovery preserves an older prefix

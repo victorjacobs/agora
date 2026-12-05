@@ -14,6 +14,7 @@ const messages = [
   { id: 6, role: 'assistant', content: 'Latest unrelated reply' },
 ]
 let bounded = true
+let inflight
 const hiddenPadding = Array.from({ length: 498 }, (_, index) => ({ id: index + 1000, role: 'system', content: 'Fictional hidden history row', display_kind: 'hidden' }))
 let roster = [
   { subagent_id: 'child-a', delegation_id: 'batch-a', status: 'completed', goal: 'Roster child A' },
@@ -71,7 +72,7 @@ try {
       calls.push(request)
       let result = {}
       if (request.method === 'session.active_list') result = { sessions: [] }
-      else if (request.method === 'session.resume') result = { session_id: `runtime-work-${request.params.session_id}`, stored_session_id: request.params.session_id, info: { running: false } }
+      else if (request.method === 'session.resume') result = { session_id: `runtime-work-${request.params.session_id}`, stored_session_id: request.params.session_id, info: { running: Boolean(inflight) }, inflight }
       else if (request.method === 'subagent.list') result = { subagents: request.params.session_id === 'runtime-work-a' ? roster : [] }
       else if (request.method === 'process.list') result = { processes: [] }
       else if (request.method === 'approval.pending') result = { approvals: [] }
@@ -217,6 +218,18 @@ try {
   await page.reload()
   await page.waitForFunction(() => document.querySelectorAll('.completion-notice').length === 8)
   assert.equal(await transcript.locator('.background-tasks').count(), 0, 'Saved raw text must never manufacture a child roster on cold reload')
+  messages.push({ id: 50, role: 'user', content: 'Private saved child handoff', display_kind: 'internal_notification' })
+  for (const kind of ['hidden', 'internal_notification', 'async_delegation_complete', 'process_complete']) {
+    inflight = { user: 'Private inflight child handoff', assistant: 'Parent response after handoff', display_kind: kind,
+      display_metadata: { delegation_id: 'inflight-batch', display_text: 'Recovered task result' } }
+    await page.reload()
+    await transcript.getByText('Parent response after handoff', { exact: true }).waitFor()
+    assert.deepEqual((await transcript.locator('.message.user .markdown').allTextContents()).map(text => text.trim()), ['Old delegation question', 'Latest unrelated question'])
+    assert.equal((await transcript.textContent()).includes('Private saved child handoff'), false)
+    const visibleNotice = ['async_delegation_complete', 'process_complete'].includes(kind)
+    assert.equal(await transcript.locator('.completion-notice').count(), visibleNotice ? 9 : 8)
+    assert.equal((await transcript.textContent()).includes('Private inflight child handoff'), visibleNotice)
+  }
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ browser: 'chromium', viewports: ['1280x900', '390x844', '844x390'], paginatedNoticeCards: 2, coldRefreshEmptyRosterCards: 4, unindexedColdBatchPreserved: true, batchChildCoverage: 'disabled; client evidence retained', quotedDelimiterCases: quotedCases.map(fixture => fixture.label), finalColdReloadCards: 8, earlyWarningSiblingResult: 'preserved', unknownSibling: 'not inferred', runningSibling: 'pinned', laterConsolidatedAndColdReload: 'passed', navigation: 'passed', reconnect: 'passed', streaming: 'same assistant text; live card after assistant', storedDomOrder: expected, pageErrors: errors }))
 } finally {

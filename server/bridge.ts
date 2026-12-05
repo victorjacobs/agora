@@ -96,7 +96,7 @@ function allowedRoute(path: string, method: string) {
   if (method === 'POST' && path === '/api/auth/ws-ticket') return true
   if (['PUT', 'DELETE'].includes(method) && path === '/api/learning/node') return true
   if (method === 'GET' && ['/api/sessions', '/api/sessions/search', '/api/profiles/active', '/api/memory', '/api/learning/graph', '/api/learning/node'].includes(path)) return true
-  if (method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/.test(path)) return true
+  if (method === 'GET' && /^\/api\/sessions\/[^/]+\/(messages|mutation-snapshot)$/.test(path)) return true
   return ['GET', 'PATCH', 'DELETE'].includes(method) && /^\/api\/sessions\/[^/]+$/.test(path)
 }
 

@@ -208,7 +208,7 @@ export class AgentChannel {
     this.state.busy = true
     try {
       if (this.state.recoveryKind === 'unknown') {
-        const page = await this.api.request<HistoryPage>(`/api/sessions/${encodeURIComponent(client.state.selected)}/messages?profile=${encodeURIComponent(this.profile)}&order=oldest&limit=1&offset=0&inline_images=false`)
+        const page = await this.api.request<HistoryPage>(`/api/sessions/${encodeURIComponent(client.state.selected)}/messages?profile=${encodeURIComponent(this.profile)}&order=oldest&limit=1&offset=0&inline_images=false&include_compacted=true`)
         if (!this.current(generation)) return
         const first = Array.isArray(page.messages) ? historyMessages(page)[0] : undefined
         if (!this.recoveryDraft || page.profile !== this.profile || page.session_id !== client.state.selected || first?.role !== 'user' || first.text !== this.recoveryDraft.draft.trim() || (first.images?.length || 0) !== this.recoveryDraft.images.length) throw new Error('Hermes has not confirmed this ask in stored history. The draft is retained; check the classic chat. No reference was written.')
@@ -307,7 +307,7 @@ export class AgentChannel {
     const generation = this.generation
     this.previewing.add(id)
     try {
-      const base = `/api/sessions/${encodeURIComponent(id)}/messages?profile=${encodeURIComponent(this.profile)}&inline_images=false`
+      const base = `/api/sessions/${encodeURIComponent(id)}/messages?profile=${encodeURIComponent(this.profile)}&inline_images=false&include_compacted=true`
       const oldest = entry.ask === undefined ? await this.api.request<HistoryPage>(`${base}&order=oldest&limit=1&offset=0`) : undefined
       if (!this.current(generation)) return
       const latest = await this.api.request<HistoryPage>(`${base}&order=latest&limit=8&offset=0`)

@@ -53,6 +53,23 @@ it('fills a useful chronological window rather than fifty tool-heavy raw rows', 
   expect(state.hasOlder).toBe(true)
 })
 
+it('keeps older compacted messages reachable instead of exhausting only the active model context', async () => {
+  const rows = toolHeavyRows(40)
+  const { state, api, chat } = setup(rows)
+  vi.mocked(api.history).mockRestore()
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    const url = new URL(path, 'https://fixture.test')
+    const available = url.searchParams.get('include_compacted') === 'true' ? rows : rows.slice(-120)
+    return page(available, Number(url.searchParams.get('offset')))
+  })
+  await chat.open('a', 'work')
+  expect(state.hasOlder).toBe(true)
+  expect(state.historyOffset).toBe(200)
+  while (state.hasOlder) await chat.older()
+  expect(state.messages[0]?.rowId).toBe(rows[0]!.id)
+  expect(state.messages).toHaveLength(rows.length)
+})
+
 it('Load older adds twenty visible turns and advances by raw rows, not merged messages', async () => {
   const rows = toolHeavyRows(40)
   const { state, api, chat } = setup(rows)

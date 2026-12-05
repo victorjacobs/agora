@@ -1393,14 +1393,25 @@ export class ChatClient {
     } finally { if (ownsHistory()) this.state.olderLoading = false }
   }
 
+  private mutationOwner() {
+    const generation = this.selectionGeneration, connection = this.connectionGeneration
+    const { selected, profile, endpoint, principal, launchProfile, connection: status } = this.state
+    return () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && this.state.connection === status && selected === this.state.selected && profile === this.state.profile
+      && endpoint === this.state.endpoint && principal === this.state.principal && launchProfile === this.state.launchProfile
+      && this.scopeUsable(profile)
+  }
+
   async rename(title: string) {
     if (!this.scopeUsable()) return
     const id = this.state.selected
+    const current = this.mutationOwner()
     try {
-      const result = await this.api.rename(id, title, this.state.profile)
+      const result = await this.api.rename(id, title, this.state.profile, current)
+      if (!current()) return
       if (this.state.selected === id) this.state.title = result.title || 'Chat'
       await this.refreshSessions()
-    } catch (error) { if (!this.handleAuth(error)) this.state.error = errorMessage(error) }
+    } catch (error) { if (current() && !this.handleAuth(error)) this.state.error = errorMessage(error) }
   }
 
   async deleteSelected() {
@@ -1408,8 +1419,10 @@ export class ChatClient {
     const id = this.state.selected
     const profile = this.state.profile
     const scope = this.taskScope()
+    const current = this.mutationOwner()
     try {
-      await this.api.delete(id, profile)
+      await this.api.delete(id, profile, current)
+      if (!current()) return
       this.processRequests.delete(scope)
       this.processResults.delete(scope)
       this.processVerified.delete(scope)
@@ -1438,7 +1451,7 @@ export class ChatClient {
         void this.refreshSettings()
       }
       await this.refreshSessions()
-    } catch (error) { if (!this.handleAuth(error)) this.state.error = errorMessage(error) }
+    } catch (error) { if (current() && !this.handleAuth(error)) this.state.error = errorMessage(error) }
   }
 
   private async syncTurnPrompt(anchor: Message, optimistic?: Message) {
@@ -1455,7 +1468,8 @@ export class ChatClient {
       if (index < 0) return
       const row = page.messages.findLast(message => message.role === 'user')
       if (!row || row.display_kind === 'hidden') return
-      const prompt = historyMessages({ ...page, messages: [row] })[0]!
+      const prompt = historyMessages({ ...page, messages: [row] })[0]
+      if (!prompt) return
       if (this.state.messages.some(message => prompt.rowId !== undefined && message.rowId === prompt.rowId || message.key === prompt.key)) return
       if (optimistic && optimistic.text === prompt.text && this.state.messages.includes(optimistic)) {
         optimistic.rowId = prompt.rowId

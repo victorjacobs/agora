@@ -626,7 +626,7 @@ describe('chat interface', () => {
     expect(groups[0]?.textContent).toContain('Another chat')
     expect(groups[1]?.textContent).not.toContain('Another chat')
     await vi.waitFor(() => expect(groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')?.disabled).toBe(false))
-    expect(update).toHaveBeenCalledWith('another', true, 'work')
+    expect(update).toHaveBeenCalledWith('another', true, 'work', expect.any(Function))
     expect(localStorage.getItem('agora.pinned-conversations')).toBeNull()
     groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')!.click()
     await nextTick()

@@ -16,7 +16,10 @@ const rows = new Map([
   ['retained', { id: 'retained', profile: 'work', title: 'Fictional offline favourite', pinned: false }],
 ])
 const writes = [], errors = [], checks = []
+const revisions = new Map([...rows.keys()].map(id => [id, 10]))
+const mutationRequests = []
 let unavailable = false
+let conflictOnce = false
 const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 let browser
 try {
@@ -42,6 +45,12 @@ try {
       else if (path === '/api/agora/push') json = { configured: false }
       else if (path === '/api/profiles/active') json = { current: 'work' }
       else if (path === '/api/sessions') json = { sessions: [...rows.values()].filter(row => row.id === 'recent' || row.pinned), total: 1, offset: Number(url.searchParams.get('offset')), limit: 20 }
+      else if (/^\/api\/sessions\/[^/]+\/mutation-snapshot$/.test(path)) {
+        const id = path.split('/')[3]
+        assert.equal(request.method(), 'GET')
+        assert.equal(url.searchParams.get('profile'), 'work')
+        json = { session_id: id, exists: rows.has(id), runtime_revision: revisions.get(id) || 0, runtime_generation: rows.has(id) ? 2 : null }
+      }
       else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) {
         const id = path.split('/')[3]
         json = { session_id: id, profile: 'work', messages: [{ id: 1, role: 'user', content: 'Fictional migration acceptance.' }], pagination: { returned: 1, offset: 0, limit: 50 } }
@@ -51,11 +60,21 @@ try {
         if (!row) return route.fulfill({ status: 404, json: { detail: 'Missing' } })
         if (request.method() === 'PATCH') {
           const body = request.postDataJSON()
-          assert.deepEqual(Object.keys(body).sort(), ['pinned', 'profile'])
+          assert.deepEqual(Object.keys(body).sort(), ['expected_generation', 'expected_revision', 'pinned', 'profile', 'request_id'])
           assert.equal(body.profile, 'work')
           assert.equal(typeof body.pinned, 'boolean')
-          writes.push({ id, ...body }); row.pinned = body.pinned
-          json = { ok: true, title: row.title, pinned: row.pinned }
+          assert.equal(body.expected_revision, revisions.get(id))
+          assert.equal(body.expected_generation, 2)
+          assert.match(body.request_id, /^[0-9a-f-]{36}$/)
+          mutationRequests.push({ id, requestId: body.request_id, revision: body.expected_revision })
+          if (conflictOnce) {
+            conflictOnce = false
+            revisions.set(id, revisions.get(id) + 1)
+            return route.fulfill({ status: 409, json: { detail: 'revision_conflict' } })
+          }
+          writes.push({ id, pinned: body.pinned, profile: body.profile }); row.pinned = body.pinned
+          revisions.set(id, revisions.get(id) + 1)
+          json = { ok: true, session_id: id, operation: 'sidebar', revision: revisions.get(id), execution_generation: 2, title: row.title, pinned: row.pinned }
         } else json = { ...row, pinned: row.pinned ? 1 : 0 }
       } else throw new Error(`Unexpected fixture API ${request.method()} ${path}`)
       await route.fulfill({ json })
@@ -132,8 +151,29 @@ try {
   await uncertain.waitForFunction(endpoint => JSON.parse(localStorage.getItem('agora.pinned-conversations'))[endpoint].length === 0, endpoint)
   assert.equal(rows.get('retained').pinned, true)
   checks.push('Generic retry preserves another client’s unpin after an ambiguous import; explicit Import old pins requires confirmation, and cancellation sends no write')
+  const recentRow = main.locator('.session-row').filter({ hasText: 'Fictional recent chat' })
+  const beforeConflict = writes.length
+  conflictOnce = true
+  await recentRow.hover()
+  await recentRow.getByRole('button', { name: 'Pin chat', exact: true }).click()
+  await main.getByRole('button', { name: 'Retry pins', exact: true }).waitFor()
+  assert.equal(writes.length, beforeConflict, 'A stale-revision refusal is not automatically replayed')
+  assert.equal(rows.get('recent').pinned, false)
+  await main.getByRole('button', { name: 'Retry pins', exact: true }).click()
+  assert.equal(writes.length, beforeConflict, 'Retry pins verifies state without retrying the mutation')
+  await recentRow.hover()
+  await recentRow.getByRole('button', { name: 'Pin chat', exact: true }).click()
+  await main.locator('[aria-label="Pinned"] .session-title').filter({ hasText: 'Fictional recent chat' }).waitFor()
+  await main.waitForFunction(() => {
+    const row = [...document.querySelectorAll('.session-row')].find(row => row.textContent.includes('Fictional recent chat'))
+    return row?.querySelector('[aria-label="Unpin chat"]')?.disabled === false
+  })
+  assert.equal(rows.get('recent').pinned, true)
+  assert.equal(writes.length, beforeConflict + 1)
+  assert.equal(new Set(mutationRequests.map(row => row.requestId)).size, mutationRequests.length)
+  checks.push('Modern mutation snapshots fence pin/unpin and migration with observed revision/generation and unique request identity; conflicts require another deliberate action, never an automatic retry')
   assert.deepEqual(errors, [])
-  const report = { browser: browser.version(), data: 'Actual Vue App with fictional HTTP/WebSocket fixtures; no live Hermes or private database access.', checks, writes, errors }
+  const report = { browser: browser.version(), data: 'Actual Vue App with fictional HTTP/WebSocket fixtures; no live Hermes or private database access.', checks, writes, mutationRequests, errors }
   await writeFile(resolve(output, 'server-pins-smoke.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 } finally {

@@ -87,6 +87,10 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
       return
     }
     if (['/api/media', '/api/media/proxy'].includes(url.pathname)) return send({ data_url: 'data:image/png;base64,aGVsbG8=' })
+    if (url.pathname === '/api/sessions/test/mutation-snapshot' && request.method === 'GET') {
+      expect(url.searchParams.get('profile')).toBe('work')
+      return send({ session_id: 'test', exists: true, runtime_revision: 17, runtime_generation: 2 })
+    }
     if (url.pathname === '/api/sessions/test' && request.method === 'GET') return send({ id: 'test', title: 'Pinned chat', profile: url.searchParams.get('profile') })
     if (url.pathname === '/api/sessions/search') return send({ results: [{ id: 'old', title: 'Older chat' }] })
     if (url.pathname === '/api/auth/me') {
@@ -229,6 +233,31 @@ describe('local remote-Hermes connection', () => {
     expect(unavailable.status).toBe(503)
     expect(await unavailable.json()).not.toHaveProperty('entries')
   })
+  it('forwards only authenticated same-origin read-only mutation snapshots without exposing credentials', async () => {
+    const test = await fixture()
+    const path = '/api/sessions/test/mutation-snapshot?profile=work'
+    expect((await test.request(path)).status).toBe(401)
+    expect(test.records.some(row => row.path.endsWith('/mutation-snapshot'))).toBe(false)
+    const { cookie } = await test.login()
+    const hostileHeaders: Record<string, string>[] = [{ Cookie: cookie, Origin: 'https://evil.test' }, { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' }]
+    for (const headers of hostileHeaders) {
+      expect((await test.request(path, { headers })).status).toBe(403)
+    }
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      expect((await test.request(path, { method, headers: { Cookie: cookie, Origin: test.origin } })).status).toBe(404)
+    }
+    expect((await test.request(`${path.replace('mutation-snapshot', 'mutation-snapshot/extra')}`, { headers: { Cookie: cookie } })).status).toBe(404)
+    expect(test.records.some(row => row.path.endsWith('/mutation-snapshot'))).toBe(false)
+    const response = await test.request(path, { headers: { Cookie: cookie, Origin: test.origin } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ session_id: 'test', exists: true, runtime_revision: 17, runtime_generation: 2 })
+    const forwarded = test.records.filter(row => row.path.endsWith('/mutation-snapshot'))
+    expect(forwarded).toEqual([{ path: '/api/sessions/test/mutation-snapshot', authorization: 'Bearer access-1', cookie: undefined }])
+    expect(JSON.stringify([...response.headers])).not.toContain('access-1')
+    expect(JSON.stringify([...response.headers])).not.toContain('refresh-1')
+  })
+
   it('reports push unconfigured only to authenticated same-origin clients', async () => {
     const test = await fixture()
     expect((await test.request('/api/agora/push')).status).toBe(401)

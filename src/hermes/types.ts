@@ -86,7 +86,7 @@ export interface Snapshot {
   stored_session_id?: string | null
   info: SessionModelInfo & { stored_session_id?: string; running?: boolean; title?: string; profile_name?: string | null; lazy?: boolean }
   running?: boolean | null
-  inflight?: { user?: string; assistant?: string; streaming?: boolean; error?: string | null } | null
+  inflight?: { user?: string; assistant?: string; streaming?: boolean; error?: string | null; display_kind?: string | null; display_metadata?: Record<string, unknown> | null } | null
   pending_approval?: Approval | null
   open_requests?: ServerRequest[] | null
 }

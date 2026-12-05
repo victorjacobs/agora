@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import { deferred } from './helpers/deferred'
-import { HermesApi } from '../src/hermes/api'
+import { HermesApi, HttpError } from '../src/hermes/api'
 import { readPins, usePinnedConversations, writePins } from '../src/pinned-conversations'
 import type { SessionRow } from '../src/hermes/types'
 
@@ -35,6 +35,37 @@ function mount(endpoint = 'https://one.test', ready = true) {
 }
 
 describe('server conversation pins', () => {
+  it.each(['endpoint', 'profile', 'disconnect', 'dispose'])('blocks a pin write after %s changes while its mutation snapshot is pending', async changed => {
+    const test = mount()
+    await vi.waitFor(() => expect(test.pins.isPinned({ id: 'remote', profile: 'work' })).toBe(true))
+    const snapshot = deferred<unknown>()
+    const request = test.api.request.bind(test.api)
+    vi.spyOn(test.api, 'request').mockImplementation((path, options) => path.includes('/mutation-snapshot') ? snapshot.promise : request(path, options))
+    const pending = test.pins.toggle(old)
+    if (changed === 'endpoint') test.scope.value = 'https://two.test'
+    else if (changed === 'profile') test.profile.value = 'personal'
+    else if (changed === 'disconnect') test.connected.value = false
+    else { cleanup(); cleanup = () => {} }
+    snapshot.resolve({ session_id: 'old', exists: true, runtime_revision: 3, runtime_generation: 1 })
+    await pending
+    expect(test.writes).toEqual([])
+  })
+
+  it.each([
+    [409, 'client_upgrade_required: different versions', 'Update'],
+    [409, 'revision_conflict', 'changed'],
+    [403, 'permission_denied secret-token', 'permission'],
+    [401, 'secret-token', 'Reconnect'],
+  ] as const)('shows safe actionable pin guidance for HTTP %s / %s', async (status, detail, guidance) => {
+    const { pins, api } = mount()
+    await vi.waitFor(() => expect(pins.isPinned({ id: 'remote', profile: 'work' })).toBe(true))
+    vi.spyOn(api, 'setPinned').mockRejectedValueOnce(new HttpError(status, detail))
+    await pins.toggle(old)
+    expect(pins.error.value).toContain(guidance)
+    expect(pins.error.value).not.toContain('secret-token')
+    expect(pins.isPinned(old)).toBe(false)
+  })
+
   it('automatically imports references additively and acknowledges only the selected endpoint/profile', async () => {
     writePins(localStorage, 'https://one.test/', [old, { id: 'other-profile', profile: 'personal' }])
     writePins(localStorage, 'https://two.test', [{ id: 'untouched', profile: 'work' }])

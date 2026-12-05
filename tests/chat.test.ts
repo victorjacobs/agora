@@ -48,6 +48,48 @@ function setup(selected = '') {
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 describe('chat recovery and session ownership', () => {
+  it.each(['rename', 'delete'].flatMap(method => ['principal', 'endpoint', 'profile', 'launchProfile', 'selection', 'disconnect'].map(changed => [method, changed])))('does not dispatch %s after mutation snapshot ownership changes: %s', async (method, changed) => {
+    const { chat, state, api, gateway } = setup('a')
+    await chat.start('work')
+    const pending = deferred<unknown>()
+    const request = vi.mocked(api.request).getMockImplementation()!
+    vi.mocked(api.request).mockImplementation((path, options) => path.includes('/mutation-snapshot') ? pending.promise : request(path, options))
+    const action = method === 'rename' ? chat.rename('New title') : chat.deleteSelected()
+    await vi.waitFor(() => expect(vi.mocked(api.request).mock.calls.some(([path]) => path.includes('/mutation-snapshot'))).toBe(true))
+    if (changed === 'disconnect') gateway.onDisconnect(1002)
+    else if (changed === 'selection') state.selected = 'b'
+    else state[changed as 'principal' | 'endpoint' | 'profile' | 'launchProfile'] += '-changed'
+    state.title = 'Replacement scope title'
+    state.error = ''
+    pending.resolve({ session_id: 'a', exists: true, runtime_revision: 7, runtime_generation: 2 })
+    await action
+    expect(vi.mocked(api.request).mock.calls.filter(([, options]) => ['PATCH', 'DELETE'].includes(options?.method || ''))).toHaveLength(0)
+    expect(state.title).toBe('Replacement scope title')
+    expect(state.error).toBe('')
+    chat.dispose()
+  })
+
+  it.each(['rename', 'delete'].flatMap(method => ['success', 'auth failure'].map(outcome => [method, outcome])))('does not settle %s into a replacement account after %s', async (method, outcome) => {
+    const { chat, state, api } = setup('a')
+    await chat.start('work')
+    const pending = deferred<{ ok: boolean; title: string }>()
+    if (method === 'rename') vi.spyOn(api, 'rename').mockImplementation(() => pending.promise)
+    else vi.spyOn(api, 'delete').mockImplementation(() => pending.promise)
+    const action = method === 'rename' ? chat.rename('New title') : chat.deleteSelected()
+    state.principal = 'replacement'
+    state.selected = 'b'
+    state.title = 'Replacement scope title'
+    state.error = 'Replacement status'
+    if (outcome === 'success') pending.resolve({ ok: true, title: 'Old scope title' })
+    else pending.reject(new HttpError(401, 'Old scope expired'))
+    await action
+    expect(state.selected).toBe('b')
+    expect(state.title).toBe('Replacement scope title')
+    expect(state.error).toBe('Replacement status')
+    expect(state.connection).toBe('ready')
+    chat.dispose()
+  })
+
   it.each(['principal', 'endpoint', 'profile'])('quarantines an isolated client before any history or resume when its verified %s changes', async changed => {
     const { state, api, gateway } = setup()
     let principal = 'alice', endpoint = 'https://hermes.test'
@@ -240,15 +282,16 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
-  it('does not render hidden incoming prompts or duplicate a persisted prompt', async () => {
+  it.each(['hidden', 'internal_notification'])('does not render %s incoming prompts or duplicate a persisted prompt', async kind => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')
     vi.mocked(api.history).mockResolvedValueOnce({ ...history('a'), messages: [
       { id: 1, role: 'user', content: 'question-a' },
-      { id: 2, role: 'user', content: 'Internal wake-up', display_kind: 'hidden' },
+      { id: 2, role: 'user', content: 'Internal wake-up', display_kind: kind },
     ] })
     gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 1 })
     await Promise.resolve()
+    expect(state.error).toBe('')
     gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 2 })
     await Promise.resolve()
     expect(state.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['question-a'])

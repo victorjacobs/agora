@@ -108,8 +108,9 @@ try {
         const limit = Number(url.searchParams.get('limit')), offset = Number(url.searchParams.get('offset'))
         const gate = historyGate
         if (gate?.id === id && limit === 50) { gate.entered(); await gate.released }
-        const end = Math.max(0, row.messages.length - offset)
-        const messages = (url.searchParams.get('order') === 'oldest' ? row.messages.slice(offset, offset + limit) : row.messages.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: fixtureTimestamp(id, message.id) }))
+        const available = id === 'dinner' && url.searchParams.get('include_compacted') !== 'true' ? row.messages.slice(-12) : row.messages
+        const end = Math.max(0, available.length - offset)
+        const messages = (url.searchParams.get('order') === 'oldest' ? available.slice(offset, offset + limit) : available.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: fixtureTimestamp(id, message.id) }))
         if (id === 'classic') for (const message of messages) if (message.id === 1) message.content += `\n\n${recallContext}`
         result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset, limit } }
       } else { errors.push(`Unexpected fixture API ${path}`); return route.abort() }

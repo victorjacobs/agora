@@ -5,6 +5,8 @@ import { withoutRecalledContext } from './memory-context'
 import type { HistoryPage, Message, Snapshot } from './types'
 import { taskCoveredByNotice, taskRunning, type BackgroundTask } from './tasks'
 
+const hiddenKinds = new Set(['hidden', 'internal_notification'])
+
 export function contentText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
@@ -12,7 +14,7 @@ export function contentText(content: unknown): string {
 }
 
 export function historyMessages(page: HistoryPage): Message[] {
-  return page.messages.filter(row => row.display_kind !== 'hidden').flatMap((row, index) => {
+  return page.messages.filter(row => !hiddenKinds.has(row.display_kind || '')).flatMap((row, index) => {
     const rowId = row.id ?? row.row_id
     const parts = row.role === 'user' && Array.isArray(row.content) ? row.content.flatMap(part => part?.type === 'image_url' && imageSource(part.image_url?.url || '') ? [imageSource(part.image_url.url)!] : []) : []
     const rawCaption = row.display_content ?? row.text ?? contentText(parts.length && Array.isArray(row.content) ? row.content.filter(part => part?.type !== 'image_url') : row.content)
@@ -50,6 +52,7 @@ export function conversationTurns(messages: Message[], running: boolean): Conver
   const turns: ConversationTurn[] = []
   const lastUser = messages.findLastIndex(message => message.role === 'user')
   for (const [index, original] of messages.entries()) {
+    if (hiddenKinds.has(original.kind || '')) continue
     const text = ['user', 'assistant'].includes(original.role) ? withoutRecalledContext(original.text, running && original.role === 'assistant' && index === messages.length - 1) : original.text
     const message = text === original.text ? original : { ...original, text }
     if (original.role === 'user' && text !== original.text && !text.trim() && !original.images?.length) continue
@@ -118,9 +121,12 @@ export function restoreInflight(messages: Message[], snapshot: Snapshot): Messag
   const result = [...messages]
   const inflight = snapshot.inflight
   if (!inflight || !(snapshot.running ?? snapshot.info.running) && !inflight.error) return result
-  const lastUserIndex = result.findLastIndex(message => message.role === 'user')
-  if (inflight.user && (lastUserIndex < 0 || result[lastUserIndex].text !== inflight.user)) {
-    result.push({ key: 'inflight-user', role: 'user', text: inflight.user })
+  const kind = inflight.display_kind || undefined
+  const lastPrompt = result.findLast(message => message.role === 'user' || ['async_delegation_complete', 'process_complete'].includes(message.kind || ''))
+  if (inflight.user && !hiddenKinds.has(kind || '') && (lastPrompt?.text !== inflight.user || lastPrompt?.kind !== kind)) {
+    result.push({ key: 'inflight-user', role: 'user', text: inflight.user,
+      ...(kind ? { kind } : {}), ...(inflight.display_metadata ? { metadata: inflight.display_metadata } : {}),
+    })
   }
   if (inflight.assistant) {
     // The inflight body replaces only the current turn's assistant suffix.
