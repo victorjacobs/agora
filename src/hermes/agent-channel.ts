@@ -25,7 +25,7 @@ export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof ini
   return visibleReplies(state.messages)
 }
 export function agentChannelState() {
-  return { entries: [] as AgentEntry[], root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
+  return { entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
 }
 export type AgentChannelState = ReturnType<typeof agentChannelState>
 function reference(value: unknown): AgentEntry {
@@ -44,6 +44,7 @@ export class AgentChannel {
   private enabling?: Promise<void>
   private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images'] }
   private previewing = new Set<string>()
+  private checkingMembership = new Set<string>()
   private previews: Array<{ id: string; generation: number; refresh: boolean; resolve: () => void }> = []
   private drafts = new Map<string, { draft: string; images: ReturnType<typeof initialState>['images'] }>()
   onChange: () => void = () => {}
@@ -94,6 +95,34 @@ export class AgentChannel {
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent connection unavailable.' }
   }
   hide() { this.state.enabled = false; this.close() }
+  isMember(session: Pick<SessionRow, 'id' | 'profile'>) {
+    return this.state.enabled && (session.profile || this.profile) === this.profile &&
+      (this.state.memberIds.has(session.id) || this.state.entries.some(entry => entry.id === session.id))
+  }
+  async syncMembership(sessions: SessionRow[]) {
+    if (!this.key || !this.state.enabled) return
+    const generation = this.generation
+    const ids = [...new Set(sessions.filter(session => (session.profile || this.profile) === this.profile && !this.isMember(session) && !this.checkingMembership.has(session.id)).map(session => session.id))]
+    ids.forEach(id => this.checkingMembership.add(id))
+    try {
+      for (let offset = 0; offset < ids.length; offset += 40) {
+        if (!this.current(generation) || !this.state.enabled) return
+        const batch = ids.slice(offset, offset + 40)
+        const query = batch.map(id => `&id=${encodeURIComponent(id)}`).join('')
+        const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean }>(this.path() + query)
+        if (!this.current(generation) || !this.state.enabled) return
+        if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > batch.length || result.hasMore !== false) throw new Error('Invalid Agent membership lookup.')
+        const entries = result.entries.map(reference)
+        if (new Set(entries.map(entry => entry.id)).size !== entries.length || entries.some(entry => !batch.includes(entry.id))) throw new Error('Invalid Agent membership lookup.')
+        entries.forEach(entry => this.state.memberIds.add(entry.id))
+        this.state.membershipError = ''
+      }
+    } catch {
+      if (this.current(generation)) this.state.membershipError = 'Could not separate Agent chats. Other chats remain accessible.'
+    } finally {
+      if (this.current(generation)) ids.forEach(id => this.checkingMembership.delete(id))
+    }
+  }
   async refresh(more = false) {
     if (!this.key || this.state.loading) return
     const generation = this.generation, read = ++this.read
@@ -302,6 +331,6 @@ export class AgentChannel {
     clients.forEach(client => client?.dispose())
     Object.assign(this.state, agentChannelState())
     this.previews.splice(0).forEach(row => row.resolve())
-    this.drafts.clear(); this.previewing.clear(); this.key = ''
+    this.drafts.clear(); this.previewing.clear(); this.checkingMembership.clear(); this.key = ''
   }
 }

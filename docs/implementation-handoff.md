@@ -42,6 +42,13 @@ It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
 
 ## Experimental Agent view
 
+Confirmed Agent membership filters ordinary sidebar groups and the switcher while
+Agent is enabled. Disabling restores access; thread Open chat and explicit links
+still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
+parameters, so older members are excluded without loading the whole feed or any
+transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
+lookup failures leave chats accessible with an explicit retry warning.
+
 The feed shows only the original ask and an inset thread link, not assistant
 answer excerpts. Exact reply totals count visible user/assistant turns after the
 root (including followups/steers), excluding tools, reasoning-only turns and
@@ -76,6 +83,14 @@ to the auth-cache and push exceptions described below; no Hermes internals are
 read and no transcript database or independent identity provider is introduced.
 
 ## Mobile sidebar navigation
+
+Chat history has only Pinned and Recents sections; Recents preserves the existing
+upstream activity order without calendar buckets or a date-refresh timer. A header
+magnifier opens the existing ConversationSwitcher, retaining ⌘K / Ctrl+K and search
+behavior without a permanent sidebar input. Opening from the mobile drawer closes
+it first; dismissing the switcher restores focus to the navigation opener. The
+opt-in Agent destination uses the existing blue/indigo tokens, a small agent icon,
+chevron, hover/focus affordances and an explicit selected state.
 
 At widths up to 760px, the existing `navigationSheet` native dialog and deferred
 Teleport now host one full-height sidebar on every workspace. Bottom tabs, More

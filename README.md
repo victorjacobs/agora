@@ -44,7 +44,7 @@ sign-in. Agora provides the chat interface.
 - Cron workspace to create/edit scheduled jobs, pause/resume, run now, delete,
   and inspect recent runs and their conversations.
 - On-demand provider quota and credit balances, with a picker for multiple providers.
-- A compact chat list grouped by date, with foreground-work and unread-reply indicators.
+- A compact chat list with only Pinned and Recents sections, with foreground-work and unread-reply indicators.
   A static terminal icon marks confirmed running background processes, separately
   from the foreground spinner; both can appear together. Waiting for input keeps
   its existing indicator. Unknown, unavailable, or disconnected process status
@@ -53,11 +53,11 @@ sign-in. Agora provides the chat interface.
   Genuine branched chats remain visible. Subagent results stay hidden even when
   Hermes is configured to include them in its own session lists.
 - Synced chat pins: use the pin icon on a chat row or in its header. Older pinned
-  chats stay above the date groups. Pins are shared by clients of the same Hermes
+  chats stay above Recents. Pins are shared by clients of the same Hermes
   endpoint/profile and exempt chats from automatic archiving. Existing browser
   pins import automatically after connection; failed imports keep their references
   visible with a retry action. See [pin migration and limits](docs/server-pins.md).
-- A conversation switcher on **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
+- A conversation switcher from the sidebar's magnifier or **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
   Enter to open, and Escape to close.
 - Expandable tool activity and background-task progress, results, and errors.
   Running tasks stay above the composer; finished tasks remain in the transcript.

@@ -293,8 +293,8 @@ export class HermesBridge {
     if (!['GET', 'POST'].includes(method)) throw new BridgeError(405, 'Unsupported Agent metadata method.')
     const profile = url.searchParams.get('profile') || ''
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(profile) || [...url.searchParams.keys()].some(key => !['profile', 'before', 'id'].includes(key))) throw new BridgeError(400, 'An explicit valid profile is required.')
-    const id = url.searchParams.get('id')
-    if (id !== null && (method !== 'GET' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id) || url.searchParams.has('before'))) throw new BridgeError(400, 'Invalid Agent reference lookup.')
+    const ids = url.searchParams.getAll('id')
+    if (ids.length > 40 || ids.some(id => method !== 'GET' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id) || url.searchParams.has('before'))) throw new BridgeError(400, 'Invalid Agent reference lookup.')
     const before = Number(url.searchParams.get('before') || 0)
     if (!Number.isSafeInteger(before) || before < 0 || (method === 'POST' && url.searchParams.has('before'))) throw new BridgeError(400, 'Invalid Agent page cursor.')
     const identity = await session.native.request('/api/auth/me')
@@ -310,8 +310,11 @@ export class HermesBridge {
     if (!this.agentDb) throw new BridgeError(503, 'Durable Agent metadata storage is unavailable.')
     this.agentStore ||= new AgentStore(this.agentDb)
     if (method === 'GET') {
-      const entry = id === null ? undefined : this.agentStore.get(owner, profile, id)
-      return json(response, 200, { scope, principal, profile, ...(id === null ? this.agentStore.list(owner, profile, before) : { entries: entry ? [entry] : [], hasMore: false }) })
+      const entries = [...new Set(ids)].flatMap(id => {
+        const entry = this.agentStore!.get(owner, profile, id)
+        return entry ? [entry] : []
+      })
+      return json(response, 200, { scope, principal, profile, ...(ids.length ? { entries, hasMore: false } : this.agentStore.list(owner, profile, before)) })
     }
     let value: unknown
     try { value = JSON.parse(await readBody(request, 4096) || '') }

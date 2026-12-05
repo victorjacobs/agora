@@ -15,7 +15,14 @@ Hermes's profile defaults. Root asks run independently. A selected thread uses
 its owning `ChatClient` for followups, steering, Stop, approvals and input requests.
 The shared `ChatSurface` renders classic chats and threads, including tools,
 reasoning, tasks, processes, images, files and previews. Agent-created chats remain
-in the existing history and open there as normal classic chats.
+ordinary Hermes history, but confirmed members stay out of Pinned, Recents and
+the chat switcher while Agent is enabled. Open chat in a thread still provides
+explicit classic access; disabling Agent restores them to the ordinary lists.
+Only verified endpoint/principal/profile-scoped membership controls filtering,
+never titles or Hermes source heuristics. Candidate IDs outside the loaded feed
+window are checked in batches of at most 40 through repeated `id` parameters on
+the existing metadata GET. These checks do not load transcripts or populate the
+feed. Failed lookups preserve access and show an explicit retry warning.
 
 Desktop uses a channel feed and side thread; mobile uses a full-screen thread
 and the same left sidebar, never bottom tabs. Messages use compact, left-aligned

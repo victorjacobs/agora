@@ -22,6 +22,54 @@ function fixture() {
   channel.scope('https://hermes.test', 'alice', 'work')
   return { state, api, clients, channel }
 }
+it('filters old Agent members outside the feed window with bounded reference-only lookups', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'newest', order: 50, created: 1 }]
+  vi.mocked(api.request).mockResolvedValue({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'older', order: 1, created: 1 }], hasMore: false })
+  await channel.syncMembership([{ id: 'older', profile: 'work' }, { id: 'ordinary', profile: 'work' }, { id: 'older', profile: 'other' }])
+  expect(api.request).toHaveBeenLastCalledWith('/api/agora/agent?profile=work&id=older&id=ordinary')
+  expect(channel.isMember({ id: 'older', profile: 'work' })).toBe(true)
+  expect(channel.isMember({ id: 'older', profile: 'other' })).toBe(false)
+  expect(channel.isMember({ id: 'ordinary', profile: 'work' })).toBe(false)
+  expect(state.entries.map(entry => entry.id)).toEqual(['newest'])
+  expect(clients).toHaveLength(1)
+  channel.hide()
+  expect(channel.isMember({ id: 'older', profile: 'work' })).toBe(false)
+})
+
+it('chunks visible candidates into bounded batches and coalesces overlapping membership checks', async () => {
+  const { channel, api } = fixture()
+  await channel.enable()
+  vi.mocked(api.request).mockClear()
+  const sessions = Array.from({ length: 81 }, (_, index) => ({ id: `ordinary-${index}`, profile: 'work' }))
+  await Promise.all([channel.syncMembership(sessions), channel.syncMembership(sessions)])
+  expect(vi.mocked(api.request).mock.calls.map(([path]) => new URL(path, 'https://agora.test').searchParams.getAll('id').length)).toEqual([40, 40, 1])
+})
+
+it('does not apply a membership batch returned after the verified scope changes', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  const delayed = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValueOnce(delayed.promise)
+  const checking = channel.syncMembership([{ id: 'older', profile: 'work' }])
+  channel.scope('https://hermes.test', 'bob', 'work')
+  delayed.resolve({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'older', order: 1, created: 1 }], hasMore: false })
+  await checking
+  state.enabled = true
+  expect(channel.isMember({ id: 'older', profile: 'work' })).toBe(false)
+})
+
+it('rejects unexpected batch members without hiding ordinary chats', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  vi.mocked(api.request).mockResolvedValue({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'unexpected', order: 1, created: 1 }], hasMore: false })
+  await channel.syncMembership([{ id: 'ordinary', profile: 'work' }])
+  expect(channel.isMember({ id: 'ordinary', profile: 'work' })).toBe(false)
+  expect(channel.isMember({ id: 'unexpected', profile: 'work' })).toBe(false)
+  expect(state.membershipError).toMatch(/Agent/i)
+})
+
 it('retains root slash commands and directs them to an owning thread before creating a chat', async () => {
   const { state, channel, clients } = fixture()
   await channel.enable(); state.root!.state.draft = '/help'

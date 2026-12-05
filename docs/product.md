@@ -16,7 +16,9 @@ desktop packaging is deferred.
 - Session list ordered by recent activity, with loading, empty, and error states
   and a way to load more. New chat, open/resume, rename, and confirmed delete.
   Show a running indicator and distinguish sessions waiting for input.
-  Native Hermes pins keep chats above date groups and sync across clients of the
+  Use only Pinned and Recents sections, preserving recent-activity order. Search
+  opens from a header magnifier or ⌘K / Ctrl+K rather than a permanent search field.
+  Native Hermes pins keep chats above Recents and sync across clients of the
   same endpoint/profile (not per-login isolation). Existing local references migrate
   additively with per-entry confirmation and visible pending/retry state; see
   [migration and archive semantics](server-pins.md).
@@ -107,7 +109,9 @@ states returned by Hermes, including work started from another client.
 
 An off-by-default Settings → Experimental toggle adds an Agent destination without
 changing/classifying existing classic chats. Each root ask is an independent
-ordinary Hermes chat, also present in classic history. Followups, Stop and input
+ordinary Hermes chat. Confirmed Agent members are excluded from Pinned, Recents
+and the ordinary chat switcher while Agent is enabled; disabling it restores
+their ordinary-history access without changing Hermes data. Followups, Stop and input
 requests stay bound to that chat. Desktop side threads and mobile full-screen
 threads reuse the rich chat surface and existing sidebar. Turning it off hides
 Agent without deleting membership/history or stopping runs. Minimal durable

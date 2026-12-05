@@ -86,6 +86,9 @@ describe('chat interface', () => {
     host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
     await nextTick()
     expect(host.querySelector('.agent-workspace')).not.toBeNull()
+    const agentButton = host.querySelector<HTMLButtonElement>('.agent-destination')!
+    await vi.waitFor(() => expect(agentButton.getAttribute('aria-current')).toBe('page'))
+    expect(agentButton.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(2)
     ownerState.uncertain = true
     client.state.draft = 'Do not resend the ambiguous followup'
     expect(client.state.uncertain).toBe(false)
@@ -94,7 +97,19 @@ describe('chat interface', () => {
       host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
       await nextTick()
       host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
-    } else if (route === 'switcher') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+    } else if (route === 'switcher') {
+      client.state.sessions = [{ id: 'stored', profile: 'work', title: 'Unconfirmed Agent chat' }]
+      vi.spyOn(client, 'open').mockResolvedValue()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+      await nextTick()
+      expect(host.querySelector('.agent-workspace')).not.toBeNull()
+      expect(client.state.uncertain).toBe(false)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      await nextTick()
+      host.querySelector<HTMLElement>('.conversation-switcher [role="option"]')!.click()
+    }
     else {
       window.history.replaceState(null, '', '/')
       window.dispatchEvent(new PopStateEvent('popstate'))
@@ -145,7 +160,7 @@ describe('chat interface', () => {
     expect([...host.querySelectorAll('.session-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
     expect(client.state.sessions).toHaveLength(4)
     expect(client.state.total).toBe(23)
-    host.querySelector<HTMLButtonElement>('[aria-label="Switch chat"]')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
     await nextTick()
     const switcher = host.querySelector('.conversation-switcher')!
     expect([...switcher.querySelectorAll('.switcher-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
@@ -432,7 +447,7 @@ describe('chat interface', () => {
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
     expect(sheet.open).toBe(true)
     await vi.waitFor(() => expect(sheet.querySelector('[aria-label="Unpin chat"]')).not.toBeNull())
-    sheet.querySelector<HTMLButtonElement>('[aria-label="Switch chat"]')!.click()
+    sheet.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
     await nextTick()
     const option = host.querySelector('.conversation-switcher [role="option"]')!
     const row = sheet.querySelector('.session-row')!
@@ -443,6 +458,9 @@ describe('chat interface', () => {
     }
     expect(option.querySelector('[aria-label="Pinned chat"]')).not.toBeNull()
     expect(option.querySelector('button')).toBeNull()
+    expect(sheet.open).toBe(false)
+    const switcherDialog = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
+    await vi.waitFor(() => expect(document.activeElement).toBe(switcherDialog.querySelector('input')))
     client.state.requests = [{ id: 'question', method: 'clarification', params: {} }]
     await nextTick()
     for (const target of [option, row]) {
@@ -455,6 +473,11 @@ describe('chat interface', () => {
     client.state.unreadReplies = []
     await nextTick()
     for (const target of [option, row]) expect(target.querySelector('.session-indicator, .session-process-indicator, .unread-reply')).toBeNull()
+    switcherDialog.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+    await nextTick()
+    expect(switcherDialog.open).toBe(false)
+    expect(sheet.open).toBe(false)
+    expect(document.activeElement).toBe(host.querySelector('[aria-label="Open navigation"]'))
   })
 
   it('renders safe user Markdown without changing its source text', async () => {
@@ -591,6 +614,7 @@ describe('chat interface', () => {
     expect(open).not.toHaveBeenCalled()
     const groups = host.querySelectorAll('.session-group')
     expect(groups[0]?.getAttribute('aria-label')).toBe('Pinned')
+    expect([...groups].map(group => group.getAttribute('aria-label'))).toEqual(['Pinned', 'Recents'])
     expect(groups[0]?.textContent).toContain('Another chat')
     expect(groups[1]?.textContent).not.toContain('Another chat')
     await vi.waitFor(() => expect(groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')?.disabled).toBe(false))
@@ -994,22 +1018,40 @@ describe('chat interface', () => {
     expect(reasoningSelect.disabled).toBe(true)
   })
 
-  it('filters chat titles, opens search results, and clears search on Escape', async () => {
+  it('keeps search hidden behind the header magnifier and opens matching chats through the switcher', async () => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
     const { host, client } = mountApp()
+    const unmount = cleanup
+    cleanup = () => { unmount(); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
     client.state.sessions = [{ id: 'one', title: 'Deployment notes', profile: 'work' }, { id: 'two', title: 'Garden plans', profile: 'work' }]
     const search = vi.spyOn(client, 'searchConversations').mockImplementation(query => { client.state.searchQuery = query })
     const open = vi.spyOn(client, 'open').mockResolvedValue()
     await nextTick()
-    const input = host.querySelector<HTMLInputElement>('[aria-label="Search chats"]')!
+    expect(host.querySelector('.sidebar input[type="search"], .chat-search')).toBeNull()
+    const searchButton = host.querySelector<HTMLButtonElement>('.sidebar-heading [aria-label="Search chats"]')!
+    expect(searchButton.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(searchButton.getAttribute('aria-keyshortcuts')).toBe('Meta+K Control+K')
+    expect(searchButton.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    searchButton.focus(); searchButton.click()
+    await nextTick()
+    const palette = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
+    const input = palette.querySelector<HTMLInputElement>('[aria-label="Find a chat"]')!
+    await vi.waitFor(() => expect(document.activeElement).toBe(input))
+    expect(searchButton.getAttribute('aria-expanded')).toBe('true')
     input.value = 'deploy'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     expect(search).toHaveBeenCalledWith('deploy')
     expect([...host.querySelectorAll('.session-title')].map(element => element.textContent)).toEqual(['Deployment notes'])
-    host.querySelector<HTMLButtonElement>('.session')!.click()
-    expect(open).toHaveBeenCalledWith('one', 'work')
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    palette.querySelector<HTMLElement>('[role="option"]')!.click()
     await nextTick()
+    expect(open).toHaveBeenCalledWith('one', 'work')
+    expect(palette.open).toBe(false)
+    expect(searchButton.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(searchButton)
     expect(search).toHaveBeenLastCalledWith('')
     expect(host.querySelectorAll('.session')).toHaveLength(2)
   })
