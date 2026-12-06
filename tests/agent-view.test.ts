@@ -8,6 +8,11 @@ import { deferred } from './helpers/deferred'
 let cleanup = () => {}
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 function fixture(make?: () => ChatClient) {
+  let resize: ResizeObserverCallback = () => {}
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resize = callback }
+    observe() {} disconnect() {}
+  })
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
   const state = reactive(agentChannelState())
@@ -21,7 +26,7 @@ function fixture(make?: () => ChatClient) {
   const app = createApp({ render: () => h(AgentView, { channel, state, mobile: false, keyboardVisible: false, active: true, status: () => 'working' }) })
   app.mount(host)
   cleanup = () => { app.unmount(); host.remove(); channel.dispose() }
-  return { state, host, channel, open }
+  return { state, host, channel, open, resize: () => resize([], {} as ResizeObserver) }
 }
 it('keeps feed metadata stable during cold and warm thread opening without flashing an empty chat', async () => {
   let loading = deferred<void>()
@@ -120,6 +125,30 @@ it('does not pull a reader when only reply totals or errors change', async () =>
   expect(feed.scrollTop).toBe(200)
   expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('4 replies')
 })
+it('opens an already-loaded chronological feed at its newest ask', async () => {
+  const { host } = fixture()
+  const feed = host.querySelector<HTMLElement>('.agent-feed')!
+  Object.defineProperties(feed, { scrollHeight: { configurable: true, value: 1500 }, clientHeight: { configurable: true, value: 400 } })
+  await nextTick(); await nextTick()
+  expect(feed.scrollTop).toBe(1500)
+})
+it('keeps the newest ask pinned as previews expand, unless the reader scrolls up', async () => {
+  const { host, state, resize } = fixture()
+  const feed = host.querySelector<HTMLElement>('.agent-feed')!
+  let height = 1500
+  Object.defineProperties(feed, { scrollHeight: { configurable: true, get: () => height }, clientHeight: { configurable: true, value: 400 } })
+  await nextTick(); await nextTick()
+  state.entries[0]!.ask = 'The full ask arrives after its placeholder.'
+  height = 1800
+  resize(); await nextTick(); await nextTick()
+  expect(feed.scrollTop).toBe(1800)
+  feed.scrollTop = 200
+  feed.dispatchEvent(new Event('scroll'))
+  height = 2100
+  resize(); await nextTick(); await nextTick()
+  expect(feed.scrollTop).toBe(200)
+})
+
 it('never promotes a partial-window followup while the original ask is still loading', async () => {
   const { host, state } = fixture()
   state.entries[0]!.ask = undefined

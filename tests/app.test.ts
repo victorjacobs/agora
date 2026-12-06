@@ -10,7 +10,10 @@ import { CronApi } from '../src/hermes/cron'
 import { historyMessages } from '../src/hermes/transcript'
 
 let cleanup = () => {}
-beforeEach(() => { vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false }))) })
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+})
 afterEach(() => { cleanup(); document.body.innerHTML = ''; localStorage.clear(); vi.unstubAllGlobals() })
 
 function renderApp() {
@@ -721,7 +724,8 @@ describe('chat interface', () => {
     const trace = host.querySelector<HTMLDetailsElement>('.turn-activity')!
     expect(trace.open).toBe(false)
     expect(trace.querySelector('summary')?.textContent).toContain('Thinking…')
-    expect(trace.querySelector('.session-indicator')).not.toBeNull()
+    expect(host.querySelector('.message-author .session-indicator')).not.toBeNull()
+    expect(trace.querySelector('.session-indicator')).toBeNull()
     trace.querySelector('summary')!.click()
     expect(trace.open).toBe(true)
     expect(trace.querySelector('.activity-reasoning')?.textContent).toContain('<img src=x')
@@ -852,7 +856,8 @@ describe('chat interface', () => {
     const group = host.querySelector<HTMLDetailsElement>('.turn-activity')!
     expect(group.querySelector('summary')?.textContent).toContain('Running terminal')
     expect(group.querySelector('summary')?.textContent).toContain('terminal · npm test')
-    expect(group.querySelector('.tool-spinner')).not.toBeNull()
+    expect(host.querySelector('.message-author .session-indicator')).not.toBeNull()
+    expect(group.querySelector('.session-indicator')).toBeNull()
     expect(group.querySelector('img')).toBeNull()
     expect(host.querySelector('.thinking')).toBeNull()
     expect(host.querySelector('.activity')).toBeNull()

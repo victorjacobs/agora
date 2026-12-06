@@ -21,7 +21,7 @@ const label = computed(() => {
 
 <template>
   <details class="turn-activity" :open="open" @toggle="$emit('toggle', ($event.target as HTMLDetailsElement).open)">
-    <summary :title="label"><span v-if="running" class="session-indicator tool-spinner" aria-hidden="true"></span><span :role="running ? 'status' : undefined">{{ label }}</span></summary>
+    <summary :title="label"><span :role="running ? 'status' : undefined">{{ label }}</span></summary>
     <ol class="activity-log">
       <li v-for="entry in entries" :key="entry.key">
         <details class="activity-entry">

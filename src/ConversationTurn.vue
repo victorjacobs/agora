@@ -10,6 +10,7 @@ const props = defineProps<{ turn: ConversationTurn; thinking: boolean; running?:
 const author = computed(() => props.turn.role === 'user' ? props.userName || 'You' : props.turn.role === 'assistant' ? 'Hermes' : '')
 const steer = computed(() => props.turn.role === 'user' && props.turn.blocks.some(block => block.kind === 'text' && block.message.kind === 'steer'))
 const timestamp = computed(() => {
+  if (props.turn.role === 'assistant' && props.running) return
   const date = turnDate(props.turn)
   if (!date) return
   const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
@@ -17,7 +18,7 @@ const timestamp = computed(() => {
 })
 const completionNotice = computed(() => props.turn.blocks.every(block => block.kind === 'text' && ['async_delegation_complete', 'process_complete'].includes(block.message.kind || '')))
 defineEmits<{ imageLoad: []; activityToggle: [open: boolean] }>()
-const hasActivity = computed(() => props.turn.role === 'assistant' && (props.running || props.turn.blocks.some(block => block.kind === 'tools' || block.message.reasoning?.text)))
+const hasActivity = computed(() => props.turn.role === 'assistant' && props.turn.blocks.some(block => block.kind === 'tools' || block.message.reasoning?.text))
 const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind === 'tools' ? block.messages.some(tool => generatedImage(tool.text, tool.name)) : block.message.text.trim() || block.message.images?.length || block.message.kind))
 
 </script>
@@ -25,7 +26,7 @@ const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind =
 <template>
   <article class="message" :class="[turn.role, { 'completion-notice': completionNotice, 'has-author': author, 'has-timestamp': author && timestamp }]" :aria-label="author || undefined">
     <time v-if="author && timestamp" class="message-time" :datetime="timestamp.iso" :title="timestamp.title">{{ timestamp.label }}</time>
-    <div v-if="author" class="message-author">{{ author }}<span v-if="steer" class="message-modifier"> (steer)</span></div>
+    <div v-if="author" class="message-author">{{ author }}<span v-if="turn.role === 'assistant' && running" class="session-indicator message-activity" role="status" aria-label="Hermes is responding" :title="status || 'Hermes is responding'"></span><span v-if="steer" class="message-modifier"> (steer)</span></div>
     <div v-for="block in bodyBlocks" :key="block.key" class="message-block">
       <div v-if="block.kind === 'text' && block.message.images?.length" class="user-images"><MarkdownMessage v-for="(source, index) in block.message.images" :key="index" :profile="profile" :text="`![Attached image](<${source}>)`" @image-load="$emit('imageLoad')" /></div>
       <template v-if="block.kind === 'tools'">
@@ -60,6 +61,7 @@ const bodyBlocks = computed(() => props.turn.blocks.filter(block => block.kind =
 <style scoped>
 .message.has-author { position: relative; padding-inline-start: 42px; }
 .message-time { position: absolute; inset-inline-start: 0; top: 2px; font-size: 11px; line-height: 24px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.message-activity { display: inline-block; vertical-align: middle; margin-inline-start: 7px; }
 .message-modifier { color: var(--muted); font-size: 12px; font-weight: 400; }
 .user-images { display: flex; flex-wrap: wrap; gap: 8px; }
 .user-images :deep(img) { max-width: 240px; max-height: 240px; }

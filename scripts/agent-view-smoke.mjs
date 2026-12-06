@@ -107,7 +107,7 @@ try {
         if (!row?.messages.length) return route.fulfill({ status: 404, json: { detail: 'No stored chat' } })
         const limit = Number(url.searchParams.get('limit')), offset = Number(url.searchParams.get('offset'))
         const gate = historyGate
-        if (gate?.id === id && limit === 50) { gate.entered(); await gate.released }
+        if (gate?.id === id && limit === (gate.limit ?? 50)) { gate.entered(); await gate.released }
         const available = id === 'dinner' && url.searchParams.get('include_compacted') !== 'true' ? row.messages.slice(-12) : row.messages
         const end = Math.max(0, available.length - offset)
         const messages = (url.searchParams.get('order') === 'oldest' ? available.slice(offset, offset + limit) : available.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: fixtureTimestamp(id, message.id) }))
@@ -271,16 +271,24 @@ try {
   event('classic', 'message.start')
   await page.waitForFunction(() => document.querySelectorAll('main > .chat-surface .message.assistant').length === 3)
   const assistantTime = page.locator('main > .chat-surface .message.assistant').last().locator('.message-time')
-  await assistantTime.waitFor()
-  const firstReceivedTime = await assistantTime.getAttribute('datetime')
-  assert.ok(firstReceivedTime, 'The first live thinking phase already has a timestamp')
+  assert.equal(await assistantTime.count(), 0, 'A responding assistant has no timestamp yet')
+  const authorIndicator = page.locator('main > .chat-surface .message.assistant').last().locator('.message-author .message-activity')
+  await authorIndicator.waitFor()
+  assert.equal(await page.locator('main > .chat-surface .message.assistant').last().locator('.turn-activity').count(), 0, 'An empty responding phase is just Hermes and its indicator')
+  const indicatorGeometry = await authorIndicator.evaluate(indicator => {
+    const range = document.createRange(); range.selectNode(indicator.previousSibling)
+    const name = range.getBoundingClientRect(), icon = indicator.getBoundingClientRect()
+    return { gap: icon.left - name.right, centerDifference: Math.abs(icon.top + icon.height / 2 - name.top - name.height / 2) }
+  })
+  assert.ok(indicatorGeometry.gap >= 6 && indicatorGeometry.centerDifference < 5, 'The indicator sits beside the Hermes name')
+  await capture(page, 'desktop-classic-responding')
   const savedUserTime = new Date(fixtureTimestamp('classic', rows.get('classic').messages.at(-1).id) * 1000).toISOString()
   await page.waitForFunction(expected => [...document.querySelectorAll('main > .chat-surface .message.user .message-time')].at(-1)?.getAttribute('datetime') === expected, savedUserTime)
   const firstHeader = await page.locator('main > .chat-surface .message.assistant .message-author').last().elementHandle()
   event('classic', 'status.update', { text: 'Preparing the first step' })
-  await page.getByText('Preparing the first step', { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('.message-activity')?.getAttribute('title') === 'Preparing the first step')
   assert.equal(await firstHeader.evaluate(header => header.isConnected), true, 'Hermes stays mounted through the first thinking status')
-  assert.equal(await assistantTime.getAttribute('datetime'), firstReceivedTime, 'Status updates retain the first-received time')
+  assert.equal(await assistantTime.count(), 0, 'Status updates do not reveal a timestamp')
   event('classic', 'message.delta', { text: 'Checking the next step.\n\n<memory-' })
   await page.getByText('Checking the next step.', { exact: true }).waitFor()
   assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('<memory-'), 'Partial memory fences never flash in the chat')
@@ -292,7 +300,7 @@ try {
   event('classic', 'tool.start', { tool_id: 'recheck-read', name: 'read_file', context: 'release-notes.md', args: { path: 'release-notes.md' } })
   const liveLog = page.locator('main > .chat-surface .turn-activity').last()
   await liveLog.locator(':scope > summary').filter({ hasText: 'Running read_file' }).waitFor()
-  assert.equal(await assistantTime.getAttribute('datetime'), firstReceivedTime, 'Interim replies and tool activity retain the turn timestamp')
+  assert.equal(await assistantTime.count(), 0, 'Interim replies and tool activity keep the timestamp hidden')
   await liveLog.locator(':scope > summary').click()
   event('classic', 'tool.complete', { tool_id: 'recheck-read', name: 'read_file', result: 'Unchanged release notes.', duration_s: 0.2, summary: 'Read notes' })
   event('classic', 'reasoning.delta', { text: 'Re-run the same suite to verify the result is repeatable.' })
@@ -337,6 +345,9 @@ try {
   classic.messages = classic.messages.map((row, index) => ({ ...row, id: index + 1 })); classic.running = false
   event('classic', 'message.complete', { text: 'The recheck passed. Nothing changed.' })
   await page.getByText('The recheck passed. Nothing changed.', { exact: true }).waitFor()
+  await assistantTime.waitFor()
+  assert.equal(await authorIndicator.count(), 0, 'Completion replaces the author indicator with the saved timestamp')
+  assert.match(await assistantTime.textContent(), /^\d{2}:\d{2}$/)
   assert.equal(await page.locator('.turn-activity').last().evaluate(log => log.open), true, 'Open choice survives completion/history reconciliation')
   await page.locator('.turn-activity').last().locator(':scope > summary').click()
   await page.locator('#prompt').fill('Classic draft stays here')
@@ -630,6 +641,45 @@ try {
   assert.equal(references.length, confirmedEntries)
   assert.equal(await page.locator('#agent-root').inputValue(), 'Do not invent an ask for an empty stored session')
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unconfirmedCount)
+  for (let index = 0; index < 20; index++) {
+    const id = `feed-${index}`
+    rows.set(id, { title: `Feed ask ${index}`, messages: [{ id: 1, role: 'user', content: index === 19
+      ? Array.from({ length: 60 }, (_, line) => `Newest overflowing ask line ${line + 1}.`).join('\n') : `Earlier feed ask ${index}.` }], running: false })
+    references.push({ id, order: ++order, created: now + index * 1000 })
+  }
+  let releaseFeedPreview, feedPreviewEntered
+  const feedPreview = new Promise(resolve => { feedPreviewEntered = resolve })
+  historyGate = { id: 'feed-19', limit: 1, entered: feedPreviewEntered, released: new Promise(resolve => { releaseFeedPreview = resolve }) }
+  const scrolling = await browser.newContext({ storageState: await mobile.storageState(), viewport: { width: 1440, height: 700 }, reducedMotion: 'reduce' })
+  await fixture(scrolling)
+  const feedPage = await scrolling.newPage(); feedPage.on('pageerror', error => errors.push(error.message))
+  await feedPage.goto(`${origin}/?view=agent`)
+  await feedPreview
+  const atFeedBottom = () => feedPage.waitForFunction(() => {
+    const element = document.querySelector('.agent-feed')
+    return element?.clientHeight > 0 && element.scrollHeight > element.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight < 2
+  })
+  await atFeedBottom()
+  releaseFeedPreview(); historyGate = undefined
+  await feedPage.getByText('Newest overflowing ask line 60.', { exact: false }).waitFor()
+  await atFeedBottom()
+  await capture(feedPage, 'desktop-agent-feed-latest')
+  await feedPage.setViewportSize({ width: 390, height: 844 })
+  await atFeedBottom()
+  await capture(feedPage, 'mobile-agent-feed-latest')
+  await feedPage.locator('.agent-feed').evaluate(element => { element.scrollTop = 200; element.dispatchEvent(new Event('scroll')) })
+  await feedPage.waitForFunction(() => {
+    const feed = document.querySelector('.agent-feed'), bounds = feed.getBoundingClientRect()
+    return [...feed.querySelectorAll('.agent-ask')].filter(ask => {
+      const rect = ask.getBoundingClientRect(); return rect.bottom > bounds.top - 120 && rect.top < bounds.bottom + 120
+    }).every(ask => !ask.textContent.includes('Loading chat…'))
+  })
+  await feedPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const readerTop = await feedPage.locator('.agent-feed').evaluate(element => element.scrollTop)
+  await feedPage.setViewportSize({ width: 390, height: 600 })
+  await feedPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(await feedPage.locator('.agent-feed').evaluate(element => element.scrollTop), readerTop, 'A reader who scrolls up is not pulled back down by resizing')
+  await scrolling.close()
   assert.deepEqual(errors, [])
   const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic off/draft and ordinary Main unchanged; Agent chats open through classic sidebar', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'toggle preserves running work and membership', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))

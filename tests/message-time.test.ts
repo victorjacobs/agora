@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, h } from 'vue'
+import { createApp, h, nextTick, reactive } from 'vue'
 import ConversationTurn from '../src/ConversationTurn.vue'
 import { conversationTurns, historyMessages } from '../src/hermes/transcript'
 import type { HistoryPage } from '../src/hermes/types'
@@ -20,6 +20,32 @@ function render(messages: HistoryPage['messages']) {
 const seconds = (hour: number, minute: number) => new Date(2026, 11, 4, hour, minute).getTime() / 1000
 
 describe('message timestamps', () => {
+  it('shows an inline author indicator instead of a timestamp until the assistant finishes', async () => {
+    const state = reactive({ running: true, turn: conversationTurns([
+      { key: 'live-reply', role: 'assistant', text: '', timestamp: seconds(0, 5) },
+    ], true)[0]! })
+    const host = document.createElement('div')
+    const app = createApp(() => h(ConversationTurn, { turn: state.turn, thinking: true, running: state.running }))
+    app.mount(host)
+    cleanup = () => app.unmount()
+    const author = host.querySelector('.message-author')!
+    expect(author.textContent).toBe('Hermes')
+    expect(author.querySelector('.session-indicator')).not.toBeNull()
+    expect(host.querySelector('time, .has-timestamp')).toBeNull()
+    expect(host.querySelector('.turn-activity')).toBeNull()
+    const block = state.turn.blocks[0]!
+    if (block.kind !== 'text') throw new Error('Expected assistant text')
+    block.message.text = 'The response is arriving.'
+    await nextTick()
+    expect(host.querySelector('.markdown')?.textContent).toContain('The response is arriving.')
+    expect(host.querySelector('time, .has-timestamp')).toBeNull()
+    state.running = false
+    await nextTick()
+    expect(host.querySelector('time')?.textContent).toBe('00:05')
+    expect(host.querySelector('.message-author')).toBe(author)
+    expect(author.querySelector('.session-indicator')).toBeNull()
+  })
+
   it('shows one saved 24-hour timestamp per visible chat turn, not each tool or progress block', () => {
     const host = render([
       { id: 1, role: 'user', content: 'Check the release.', timestamp: seconds(0, 4) },

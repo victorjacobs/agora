@@ -17,8 +17,11 @@ boundary, without storing transcript content in browser storage.
 
 User/assistant turns show a local-time `HH:mm` timestamp in a compact gutter.
 Newly submitted messages and steers use their local send time; new live assistant
-rows use their first-received time, including reasoning/interim-only starts.
-The initial assistant time remains visible through tool activity. Prompt sync and
+rows retain their first-received time internally, including reasoning/interim-only
+starts, but their timestamp stays hidden until the reply finishes. While responding,
+Hermes has one inline activity indicator beside its name; an empty initial phase
+does not add an empty Activity disclosure. Tool/reasoning details remain expandable
+without a duplicate spinner. Older replies keep their timestamps. Prompt sync and
 completion/history recovery reconcile these provisional times with Hermes's
 stored epoch-second `timestamp` field. Agent feed times also use 24-hour time.
 Missing/invalid historical times stay absent; opening a chat never invents arrival
@@ -84,6 +87,10 @@ The feed shows only the original ask and an inset thread link, not assistant
 answer excerpts. Exact reply totals count visible user/assistant turns after the
 root (including followups/steers), excluding tools, reasoning-only turns and
 system notices. Partial histories show `Replies` without an invented total.
+The chronological feed opens at its newest ask, including already-loaded mounts.
+It follows content and viewport resizing while at the bottom, so lazy ask previews
+cannot leave the newest content below the viewport. Scrolling up suspends following;
+hidden/inactive feed geometry does not overwrite that reading choice.
 Original asks are cached from accepted submissions or the oldest stored row,
 never replaced by a later followup from a partial history window. Actual chat
 turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
