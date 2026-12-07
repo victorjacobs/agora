@@ -182,6 +182,33 @@ describe('transcripts', () => {
     expect(restoreInflight(recovered, snapshot)).toEqual(recovered)
   })
 
+  it.each(['recalled context', 'outer whitespace', 'image references'])('recognizes the saved prompt through inflight %s instead of inserting another user turn', variant => {
+    const recall = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input.]\nFictional recall\n</memory-context>'
+    const input = variant === 'recalled context' ? `Check the fixture.\n\n${recall}`
+      : variant === 'image references' ? 'Check the fixture.\n@image:/images/fixture.png\n[screenshot]' : '  Check the fixture.  '
+    const messages = historyMessages({ session_id: 'stored', pagination: { offset: 0, returned: 3, limit: 50 }, messages: [
+      { id: 1, role: 'user', content: input, timestamp: 100 },
+      { id: 2, role: 'assistant', content: '', reasoning: 'Inspect the fixture.', timestamp: 110 },
+      { id: 3, role: 'tool', name: 'read_file', content: 'Fixture data' },
+    ] })
+    const snapshot = { session_id: 'runtime', info: {}, running: true, inflight: { user: input.trim(), assistant: 'Checking…' } }
+    const recovered = restoreInflight(messages, snapshot)
+    expect(recovered.filter(message => message.role === 'user')).toEqual([messages[0]])
+    expect(recovered.slice(0, messages.length)).toEqual(messages)
+    expect(restoreInflight(recovered, snapshot)).toEqual(recovered)
+  })
+
+  it('does not collapse distinct durable repeated prompts or an inflight prompt with a different image', () => {
+    const messages = [
+      { key: 'row-1', rowId: 1, role: 'user', text: 'Check again.', images: ['/images/first.png'] },
+      { key: 'row-2', rowId: 2, role: 'assistant', text: 'First check.' },
+      { key: 'row-3', rowId: 3, role: 'user', text: 'Check again.', images: ['/images/first.png'] },
+    ]
+    const recovered = restoreInflight(messages, { session_id: 'runtime', info: {}, running: true, inflight: { user: 'Check again.\n@image:/images/second.png\n[screenshot]' } })
+    expect(recovered.slice(0, 3)).toEqual(messages)
+    expect(recovered.at(-1)).toMatchObject({ text: 'Check again.', images: ['/images/second.png'] })
+  })
+
   it('restores the active assistant without duplicating the persisted user', () => {
     const messages = [{ key: 'row-1', rowId: 1, role: 'user', text: 'question' }]
     const recovered = restoreInflight(messages, { session_id: 'runtime', info: {}, running: true, inflight: { user: 'question', assistant: 'partial' } })

@@ -43,6 +43,11 @@ including split streaming fences and context-only rows. The display filter
 recognizes Hermes's block wrapper plus recalled-context system note; ordinary
 Hindsight discussion, inline tag mentions and fenced code examples remain literal.
 It does not disable recall, rewrite Hermes history or change raw pagination cursors.
+Inflight prompt recovery uses the same display projection before comparing with
+the latest saved prompt, including recalled-context removal and image references.
+The comparison allows the snapshot producer's outer-whitespace trimming but keeps
+attachment identity and all durable repeated rows. This prevents a second,
+untimestamped user row from splitting one assistant turn during recovery.
 
 `tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
 historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes
@@ -74,11 +79,15 @@ The recovery browser fixture now uses a real 500-raw-row capped window and curre
 profile/pin APIs, and still checks missing/cold results, early-warning siblings,
 quoted result delimiters, reconnect, navigation and exact stored placement.
 
-## Experimental Agent view
+## Default Agent view
 
-Confirmed Agent membership filters ordinary sidebar groups and the switcher while
-Agent is enabled. Disabling restores access; thread Open chat and explicit links
-still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
+Agent is enabled automatically for a verified endpoint/principal/profile and is
+the default landing view. The Experimental setting and browser opt-in preference
+are removed; old preference values have no effect. Explicit chat links and
+`?view=chat` retain classic access, and unsupported/unverified scopes fall back to
+classic chat. Default Agent URLs are established before last-chat restoration.
+Confirmed Agent membership filters ordinary sidebar groups and the switcher;
+thread Open chat and explicit links still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
 parameters, so older members are excluded without loading the whole feed or any
 transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
 lookup failures leave chats accessible with an explicit retry warning.

@@ -122,11 +122,14 @@ export function restoreInflight(messages: Message[], snapshot: Snapshot): Messag
   const inflight = snapshot.inflight
   if (!inflight || !(snapshot.running ?? snapshot.info.running) && !inflight.error) return result
   const kind = inflight.display_kind || undefined
+  // Snapshots contain model-facing input; compare the same display projection as history.
+  const prompt = historyMessages({ session_id: snapshot.session_id, pagination: { offset: 0, returned: 1, limit: 1 }, messages: [
+    { role: 'user', content: inflight.user, display_kind: kind, display_metadata: inflight.display_metadata || undefined },
+  ] })[0]
   const lastPrompt = result.findLast(message => message.role === 'user' || ['async_delegation_complete', 'process_complete'].includes(message.kind || ''))
-  if (inflight.user && !hiddenKinds.has(kind || '') && (lastPrompt?.text !== inflight.user || lastPrompt?.kind !== kind)) {
-    result.push({ key: 'inflight-user', role: 'user', text: inflight.user,
-      ...(kind ? { kind } : {}), ...(inflight.display_metadata ? { metadata: inflight.display_metadata } : {}),
-    })
+  if (inflight.user && prompt && (lastPrompt?.text.trim() !== prompt.text.trim() || lastPrompt?.kind !== prompt.kind
+    || JSON.stringify(lastPrompt?.images || []) !== JSON.stringify(prompt.images || []))) {
+    result.push({ ...prompt, key: 'inflight-user' })
   }
   if (inflight.assistant) {
     // The inflight body replaces only the current turn's assistant suffix.

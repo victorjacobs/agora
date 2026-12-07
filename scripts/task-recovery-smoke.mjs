@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { chromium } from 'playwright-core'
@@ -229,6 +230,30 @@ try {
     const visibleNotice = ['async_delegation_complete', 'process_complete'].includes(kind)
     assert.equal(await transcript.locator('.completion-notice').count(), visibleNotice ? 9 : 8)
     assert.equal((await transcript.textContent()).includes('Private inflight child handoff'), visibleNotice)
+  }
+  const recall = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input.]\nFictional recall\n</memory-context>'
+  const prompt = `Inspect the fictional sensor threshold.\n\n${recall}`
+  messages.splice(0, messages.length,
+    { id: 100, role: 'user', content: prompt, timestamp: 1796580000 },
+    { id: 101, role: 'assistant', content: '', reasoning: 'Read the fictional measurements.', timestamp: 1796580060 },
+    { id: 102, role: 'tool', name: 'read_file', content: 'Fictional measurements read.' },
+  )
+  inflight = { user: prompt, assistant: '', streaming: true }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  await transcript.getByText('Inspect the fictional sensor threshold.', { exact: true }).waitFor()
+  event('message.start', {})
+  event('reasoning.delta', { text: 'Checking the fictional threshold.' })
+  await transcript.locator('.message-author .message-activity').waitFor()
+  assert.equal(await transcript.locator('.message.user').count(), 1, 'Raw inflight context must reconcile with the saved display prompt, not insert another You row')
+  assert.equal(await transcript.locator('.message.assistant').count(), 1, 'Recovery must not split the same assistant work around a duplicate prompt')
+  assert.equal(await transcript.locator('.message.user .message-time').count(), 1)
+  assert.equal(await transcript.locator('.message.assistant .message-time').count(), 0)
+  assert.equal((await transcript.textContent()).includes('Fictional recall'), false)
+  if (process.env.AGORA_EVIDENCE_DIR) {
+    await mkdir(process.env.AGORA_EVIDENCE_DIR, { recursive: true })
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: `${process.env.AGORA_EVIDENCE_DIR}/mobile-recovered-prompt.png` })
   }
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ browser: 'chromium', viewports: ['1280x900', '390x844', '844x390'], paginatedNoticeCards: 2, coldRefreshEmptyRosterCards: 4, unindexedColdBatchPreserved: true, batchChildCoverage: 'disabled; client evidence retained', quotedDelimiterCases: quotedCases.map(fixture => fixture.label), finalColdReloadCards: 8, earlyWarningSiblingResult: 'preserved', unknownSibling: 'not inferred', runningSibling: 'pinned', laterConsolidatedAndColdReload: 'passed', navigation: 'passed', reconnect: 'passed', streaming: 'same assistant text; live card after assistant', storedDomOrder: expected, pageErrors: errors }))

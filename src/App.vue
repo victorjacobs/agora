@@ -53,7 +53,8 @@ watch(() => state.connection, value => {
 })
 chat.onReply = session => notifications.show(session)
 const sidebarOpen = ref(false)
-const view = ref<'agent' | 'chat' | 'results' | 'memory' | 'cron' | 'settings'>('chat')
+function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
+const view = ref<'agent' | 'chat' | 'results' | 'memory' | 'cron' | 'settings'>(isAgentURL(new URL(window.location.href)) ? 'agent' : 'chat')
 const agent = reactive(agentChannelState())
 const agentChannel = new AgentChannel(agent)
 agentChannel.onChange = () => { void chat.refreshSessions() }
@@ -66,38 +67,37 @@ watch(() => {
 }, uncertain => {
   if (uncertain) chat.quarantineUncertain()
 }, { flush: 'sync' })
-let agentPreference = ''
+let agentScope = ''
 function updateAgentURL(active: boolean, replace = false) {
   const url = new URL(window.location.href)
   if (active) { url.searchParams.set('view', 'agent'); if (agent.selected) url.searchParams.set('thread', agent.selected); else url.searchParams.delete('thread') }
-  else { url.searchParams.delete('view'); url.searchParams.delete('thread') }
+  else { url.searchParams.set('view', 'chat'); url.searchParams.delete('thread') }
   if (url.href !== window.location.href) window.history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search)
 }
 function restoreAgentURL() {
   const url = new URL(window.location.href)
-  if (agent.enabled && url.searchParams.get('view') === 'agent') {
+  if (agent.enabled && isAgentURL(url)) {
     view.value = 'agent'
     const id = url.searchParams.get('thread') || ''
     if (id) void agentChannel.open(id)
     else agentChannel.close()
   } else if (view.value === 'agent') { view.value = 'chat'; agentChannel.close() }
 }
-async function toggleAgent() {
-  if (agent.enabled) { agentChannel.hide(); view.value = 'chat'; updateAgentURL(false) }
-  else { await agentChannel.enable(); if (agent.enabled) selectView('agent') }
-  if (agentPreference) { try { localStorage.setItem(agentPreference, String(agent.enabled)) } catch { /* Optional display preference only. */ } }
-}
 watch(() => [state.endpoint, state.principal, state.launchProfile, state.connection] as const, async ([endpoint, principal, profile, connection]) => {
-  if (connection === 'expired' || connection === 'closed') { agentChannel.dispose(); agentPreference = ''; if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }; return }
+  if (connection === 'expired' || connection === 'closed') { agentChannel.dispose(); agentScope = ''; if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }; return }
   if (connection !== 'ready') return
-  const key = endpoint && principal && principal !== 'dashboard' && profile ? `agora.agent-view:${JSON.stringify([endpoint, principal, profile])}` : ''
-  if (key === agentPreference) return
+  const key = endpoint && principal && principal !== 'dashboard' && profile ? JSON.stringify([endpoint, principal, profile]) : ''
+  if (!key) {
+    agentChannel.scope(endpoint, principal, profile)
+    agentScope = ''
+    if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }
+    return
+  }
+  if (key === agentScope) return
   agentChannel.scope(endpoint, principal, profile)
-  agentPreference = key
-  let enabled = false
-  try { enabled = Boolean(key && localStorage.getItem(key) === 'true') } catch { /* Off by default. */ }
-  if (enabled) { await agentChannel.enable(); restoreAgentURL() }
-  else if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }
+  agentScope = key
+  await agentChannel.enable()
+  if (agentScope === key && state.connection === 'ready') restoreAgentURL()
 })
 watch(() => agent.selected, () => { if (view.value === 'agent') updateAgentURL(true) })
 watch(view, value => { if (agent.enabled) updateAgentURL(value === 'agent') })
@@ -316,6 +316,7 @@ onMounted(() => {
       style.removeProperty('--app-top')
     }
   }
+  if (view.value === 'agent' && new URLSearchParams(window.location.search).get('view') !== 'agent') updateAgentURL(true, true)
   void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE)
 
   window.addEventListener('keydown', globalKey)
@@ -420,8 +421,6 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
 
       <section v-if="view === 'settings'" class="settings-view" aria-label="App settings">
         <div class="settings-content">
-          <h2>Experimental</h2>
-          <div class="settings-card agent-setting"><label><span>Agent view</span><input type="checkbox" aria-label="Agent view" :checked="agent.enabled" @change="toggleAgent()" /></label><p class="muted">A channel of independent asks. Turning it off keeps chats and active work.</p></div>
           <h2>This device</h2>
           <div class="settings-card"><NotificationToggle :state="notificationSettings" @toggle="toggleNotifications" /></div>
           <h2>Usage</h2>

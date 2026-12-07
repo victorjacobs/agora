@@ -57,8 +57,10 @@ desktop packaging is deferred.
 - Login/logout and a clear expired-session state. Preserve the selected chat
   across login and reload using its URL, or a browser-local stored-ID/profile
   reference scoped to the resolved endpoint, launch profile and available
-  authenticated principal IDs. Explicit links and newer user choices win over
-  automatic restoration. New chat, selected-chat deletion and explicit logout
+  authenticated principal IDs for classic fallback. A fresh `/` lands on Agent
+  when its stable endpoint/principal/profile scope is verified. Explicit chat
+  links and newer user choices win over automatic landing/restoration. New chat,
+  selected-chat deletion and explicit logout
   clear the remembered selection; temporary connection failures do not.
   Completed bridge logins survive process restarts through a disposable
   server-side SQLite cache with a rolling 30-day idle limit by default.
@@ -105,16 +107,19 @@ text-only steering through `session.steer`; keep Stop available. Do not silently
 fall back to a new prompt or retry an uncertain steer. Still handle busy
 states returned by Hermes, including work started from another client.
 
-## Experimental Agent channel
+## Default Agent channel
 
-An off-by-default Settings → Experimental toggle adds an Agent destination without
-changing/classifying existing classic chats. Each root ask is an independent
+Agent is automatically enabled on a verified stable endpoint/principal/profile
+scope and is the default landing view for a fresh `/`, ignoring any old local
+opt-in preference. There is no Settings checkbox or disabling toggle. It does not
+change or classify existing classic chats. Each root ask is an independent
 ordinary Hermes chat. Confirmed Agent members are excluded from Pinned, Recents
-and the ordinary chat switcher while Agent is enabled; disabling it restores
-their ordinary-history access without changing Hermes data. Followups, Stop and input
+and the ordinary chat switcher; explicit chat links, thread **Open chat**, and
+classic **Chat** navigation remain available. Followups, Stop and input
 requests stay bound to that chat. Desktop side threads and mobile full-screen
-threads reuse the rich chat surface and existing sidebar. Turning it off hides
-Agent without deleting membership/history or stopping runs. Minimal durable
+threads reuse the rich chat surface and existing sidebar. The Node bridge and
+verified stable scope are required; missing scope or unsupported installations
+fall back to classic chat without reclassifying history. Minimal durable
 principal/endpoint/profile-scoped reference/order metadata is an explicitly
 owner-approved storage exception, separate from disposable authentication data;
 no transcript duplication, read tracking, source/title hacks or For later/save

@@ -1,7 +1,10 @@
-# Experimental Agent view
+# Agent view
 
-Settings → Experimental → **Agent view** is off by default. Enabling it adds an
-Agent destination in the existing sidebar. Classic chats, including chats named
+**Agent** is the default landing view for a fresh `/` on a verified stable
+endpoint/principal/profile scope. It enables automatically whenever that scope
+is verified, ignoring the old browser-local opt-in preference. There is no
+Settings checkbox or disabling toggle. Explicit chat links and classic **Chat**
+navigation remain available in the existing sidebar. Classic chats, including chats named
 “Main”, keep their existing behavior. No existing chat is classified or migrated.
 There is no save/bookmark or “For later” feature.
 
@@ -16,8 +19,8 @@ its owning `ChatClient` for followups, steering, Stop, approvals and input reque
 The shared `ChatSurface` renders classic chats and threads, including tools,
 reasoning, tasks, processes, images, files and previews. Agent-created chats remain
 ordinary Hermes history, but confirmed members stay out of Pinned, Recents and
-the chat switcher while Agent is enabled. Open chat in a thread still provides
-explicit classic access; disabling Agent restores them to the ordinary lists.
+the chat switcher. **Open chat** in a thread and explicit chat links still provide
+classic access without changing Agent membership.
 Only verified endpoint/principal/profile-scoped membership controls filtering,
 never titles or Hermes source heuristics. Candidate IDs outside the loaded feed
 window are checked in batches of at most 40 through repeated `id` parameters on
@@ -35,14 +38,14 @@ replies have no model/reasoning selectors; Agent roots
 retain those selectors. Classic chats use the same compact, auto-growing textbox
 while retaining their model/reasoning controls.
 Root, reply and classic drafts are
-separate transient state. The browser remembers only the opt-in display preference
-per endpoint, stable principal and launch profile. Membership/order is server-side
+separate transient state. No browser-local Agent preference controls availability
+or default landing. Membership/order is server-side
 and shared by authenticated devices of the same principal/profile. Reloading
 refetches transcripts from Hermes; Agora never stores transcript copies.
 
-Turning the toggle off hides Agent and returns to classic chat. It does not
-remove references, delete Hermes chats, or stop active work. Re-enabling restores
-the feed. Signing out closes browser transports, not Hermes execution. The same
+Navigating to classic Chat does not remove references, delete Hermes chats, or
+stop active work. Returning to Agent restores the feed. Signing out closes
+browser transports, not Hermes execution. The same
 principal's references survive logout, login expiry and a new login. A different
 principal, endpoint or profile gets a separate channel. This isolates Agora
 placement metadata, **not** access to Hermes's installation-wide chat APIs.
@@ -51,8 +54,9 @@ placement metadata, **not** access to Hermes's installation-wide chat APIs.
 
 This feature requires the Node bridge and stable verified `/api/auth/me`
 `provider` and `user_id` values (plus nullable/optional `org_id`). Ungated/static
-installations or an unavailable identity/metadata API show Agent as unavailable;
-they do not reinterpret existing chats or substitute an empty channel.
+installations or an unavailable identity/metadata API show Agent as unavailable
+and fall back to classic chat; a missing stable endpoint/principal/profile scope
+never enables Agent. They do not reinterpret existing chats or substitute an empty channel.
 
 `AGORA_APP_DB` selects a **durable**, separate SQLite application database. The
 default is `$XDG_STATE_HOME/agora/application.sqlite`, falling back to
@@ -81,8 +85,8 @@ does not cancel Hermes runs. Alternatively use SQLite's consistent online backup
 facility. Restore it to the same configured path with private ownership/modes
 before starting Agora. Do not copy a live SQLite file with an ordinary file copy.
 Do not include the plaintext credential cache `sessions.sqlite` in the same
-ordinary backup rule. There is deliberately no expiry, logout cascade or toggle
-cleanup for application references. Removing the application database deliberately
+ordinary backup rule. There is deliberately no expiry, logout cascade or
+navigation cleanup for application references. Removing the application database deliberately
 loses Agent placement/order only; Hermes history remains intact. Do not delete it
 as routine auth-cache cleanup.
 
@@ -125,7 +129,7 @@ Uncertain or in-flight sending controllers never detach. An explicit classic
 handoff quarantines the target classic chat before opening it, and retains the
 Agent uncertainty until explicit acknowledgement in that view. Idle confirmed
 offscreen controllers can detach while keeping drafts in memory; detachment never interrupts Hermes. Active work is never evicted by
-the display toggle. Feed refreshes occur only while Agent is visible and the
+workspace navigation. Feed refreshes occur only while Agent is visible and the
 document is foregrounded. Missing/deleted history shows an unavailable preview;
 references are not silently reassigned or deleted.
 
@@ -143,9 +147,10 @@ AGORA_EVIDENCE_DIR="$TMPDIR/agora-agent-evidence" \
 ```
 
 This runs the actual Vue app against fail-closed fictional HTTP/WebSocket fixtures,
-with no production/private Hermes requests or database access. It checks classic
-OFF behavior, independent running roots, exact followup/Stop ownership, draft
-separation, toggle/reload, second-device feed restoration, metadata failure recovery
+with no production/private Hermes requests or database access. Coverage targets default
+Agent landing, ignored legacy preferences, classic navigation and explicit chat
+links, unsupported-scope fallback, independent running roots, exact followup/Stop ownership, draft
+separation, reload, second-device feed restoration, metadata failure recovery
 and ambiguous-disconnect no-resend. It captures desktop classic/split and mobile
 settings/feed/thread/sidebar with a provenance manifest and screenshot hashes.
 Chromium emulation is not physical iOS/WebKit or live authenticated acceptance.

@@ -72,7 +72,8 @@ describe('chat interface', () => {
     await nextTick()
     expect(host.querySelector('.message-author')?.textContent).toBe('You')
   })
-  it.each(['rail', 'toggle', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
+  it.each(['rail', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
+    window.history.replaceState(null, '', '/')
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     Object.defineProperties(HTMLDialogElement.prototype, {
       showModal: { configurable: true, value() { this.open = true } },
@@ -85,16 +86,14 @@ describe('chat interface', () => {
       this.state.enabled = true
       this.state.threads.set('stored', owner)
     })
-    const { host, client } = mountApp()
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'
+    client.state.launchProfile = 'work'
     const unmount = cleanup
     cleanup = () => {
       unmount(); owner.dispose(); window.history.replaceState(null, '', '/')
       Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
     }
-    await nextTick()
-    host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
-    await nextTick()
-    host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
     await nextTick()
     expect(host.querySelector('.agent-workspace')).not.toBeNull()
     const agentButton = host.querySelector<HTMLButtonElement>('.agent-destination')!
@@ -104,11 +103,7 @@ describe('chat interface', () => {
     client.state.draft = 'Do not resend the ambiguous followup'
     expect(client.state.uncertain).toBe(false)
     if (route === 'rail') host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
-    else if (route === 'toggle') {
-      host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
-      await nextTick()
-      host.querySelector<HTMLInputElement>('[aria-label="Agent view"]')!.click()
-    } else if (route === 'switcher') {
+    else if (route === 'switcher') {
       client.state.sessions = [{ id: 'stored', profile: 'work', title: 'Unconfirmed Agent chat' }]
       vi.spyOn(client, 'open').mockResolvedValue()
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
@@ -122,7 +117,7 @@ describe('chat interface', () => {
       host.querySelector<HTMLElement>('.conversation-switcher [role="option"]')!.click()
     }
     else {
-      window.history.replaceState(null, '', '/')
+      window.history.replaceState(null, '', '/?view=chat')
       window.dispatchEvent(new PopStateEvent('popstate'))
     }
     await nextTick()
@@ -131,15 +126,30 @@ describe('chat interface', () => {
     expect(host.textContent).toContain('The last send may have reached Hermes')
     expect(ownerState.uncertain).toBe(true)
   })
-  it('keeps Agent off by default and exposes its opt-in only in Experimental settings', async () => {
-    const { host, client } = mountApp()
+  it.each([['/', true], ['/?view=chat', false], ['/?session=stored', false], ['/?view=agent&thread=stored', true]] as const)('enables Agent without an experimental setting or legacy preference while respecting %s', async (path, defaultAgent) => {
+    window.history.replaceState(null, '', path)
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    const enable = vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true
+      this.state.loaded = true
+    })
+    const open = vi.spyOn(AgentChannel.prototype, 'open').mockResolvedValue()
+    localStorage.setItem(`agora.agent-view:${JSON.stringify(['https://hermes.test', 'alice', 'work'])}`, 'false')
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'
+    client.state.launchProfile = 'work'
     client.state.draft = 'Classic draft'
-    await nextTick()
-    expect(host.querySelector('[aria-label="Agent"]')).toBeNull()
+    const unmount = cleanup
+    cleanup = () => { unmount(); window.history.replaceState(null, '', '/') }
+    await nextTick(); await nextTick()
+    expect(enable).toHaveBeenCalledOnce()
+    expect(host.querySelector('[aria-label="Agent"]')).not.toBeNull()
+    expect(host.querySelector<HTMLElement>('.agent-workspace')?.style.display).toBe(defaultAgent ? '' : 'none')
+    if (path.includes('thread=')) expect(open).toHaveBeenCalledWith('stored')
     host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
     await nextTick()
-    expect(host.querySelector('[aria-label="Agent view"]')).not.toBeNull()
-    expect((host.querySelector('[aria-label="Agent view"]') as HTMLInputElement).checked).toBe(false)
+    expect(host.querySelector('[aria-label="Agent view"]')).toBeNull()
+    expect(host.querySelector('.settings-content')?.textContent).not.toContain('Experimental')
     expect(client.state.draft).toBe('Classic draft')
     expect(host.textContent).not.toContain('For later')
   })

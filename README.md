@@ -88,8 +88,10 @@ sign-in. Agora provides the chat interface.
   Inputs clear on submission, cancellation, or disconnection. Requires Hermes's
   vault server-request hooks; this does not embed or control a browser in Agora.
 - New chats, history, rename, delete, and stop controls.
-- Reopen the last chat on launch or reload after sign-in. Explicit chat links and
-  a newer selection take priority; New chat and sign out clear the remembered chat.
+- Agent is the default landing view at `/` after sign-in on a verified stable
+  endpoint/principal/profile scope. Explicit chat links and classic **Chat**
+  navigation remain available. Where Agent is unsupported, classic chat retains
+  last-chat restoration; New chat and sign out clear the remembered chat.
 - **Steer** a running turn with text from the composer, or press Enter on desktop. Hermes
   accepts the guidance without interrupting the turn and applies it when safe;
   a compression race can queue it for a later turn. Images and approval prompts
@@ -103,11 +105,14 @@ sign-in. Agora provides the chat interface.
   The operator must provision stable VAPID keys; see
   [Web Push setup, privacy and delivery limits](docs/push.md). Desktop-only reply
   notifications remain the open-and-connected fallback, without duplicate push.
-- Opt-in **Settings → Experimental → Agent view**: a channel of independent asks,
+- **Agent**: the default channel of independent asks,
   each backed by a real Hermes chat. Desktop side threads and mobile full-screen
-  threads use the existing rich chat controls. Classic chats remain unchanged;
-  disabling the toggle preserves history, membership and active work. Requires
-  the Node bridge and a verified stable login. See [storage, backup and recovery](docs/experimental-agent-view.md).
+  threads use the existing rich chat controls. It enables automatically whenever
+  its stable scope is verified, ignoring the old local opt-in preference; there is
+  no Settings checkbox or disabling toggle. Confirmed Agent members stay separate
+  from ordinary chat lists; explicit chat links and **Open chat** retain classic
+  access. Requires the Node bridge and a verified stable login; missing stable
+  scope falls back to classic chat. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
   Mobile uses one full-height left sidebar, opened by the top-left menu in every
   workspace. New chat, chat search/history/pins and activity, Results, Memory,
@@ -452,11 +457,12 @@ Sign-in stays in Agora's existing flow; image previews and downloads are unchang
 Agora keeps access/refresh tokens in the bridge's server-side session cache. Drafts,
 transcripts, and unread markers are not persisted in browser storage. Hermes
 retains saved conversation history.
-Only the last-opened chat's stored ID and profile are remembered locally, scoped
+Only the last-opened classic chat's stored ID and profile are remembered locally, scoped
 to the resolved Hermes endpoint, launch profile, and authenticated principal IDs
 (or the ungated dashboard). No titles, messages or tokens are saved. If scope or
 principal metadata is unavailable, local restoration is skipped; explicit chat
-links still work. A missing chat clears the reference; temporary failures retain
+links still work. On supported scopes a fresh `/` opens Agent instead of restoring
+that reference; explicit classic navigation remains available. A missing chat clears the reference; temporary failures retain
 it for a later reload or reconnect without blocking the chat list.
 
 Losing a connection does not stop an agent. Agora recovers history and runtime

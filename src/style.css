@@ -275,9 +275,7 @@ dialog input { margin-top: 8px; }
   .inline-reply .composer .attach-image { left: 4px; width: 44px; height: 44px; }
 }
 .chat-surface.composer-only { flex: 0 0 auto; }
-.agent-setting label { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.agent-setting input { width: 20px; height: 20px; accent-color: var(--primary); }
-.agent-setting p { margin: 8px 0 0; font-size: 13px; }
+
 .agent-destination { display: flex; align-items: center; gap: 9px; margin: 0 0 8px; flex-shrink: 0; color: var(--link); border-color: var(--selected-border); }
 .agent-destination svg { width: 18px; height: 18px; flex-shrink: 0; }
 .agent-destination .session-title { flex: 1; }
