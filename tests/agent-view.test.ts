@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 import AgentView from '../src/AgentView.vue'
 import { AgentChannel, agentChannelState } from '../src/hermes/agent-channel'
 import { initialState, type ChatClient } from '../src/hermes/chat'
@@ -23,10 +23,11 @@ function fixture(make?: () => ChatClient) {
   const open = vi.spyOn(channel, 'open')
   if (!make) open.mockResolvedValue()
   const host = document.createElement('div'); document.body.append(host)
-  const app = createApp({ render: () => h(AgentView, { channel, state, mobile: false, keyboardVisible: false, active: true, status: () => 'working' }) })
+  const active = ref(true)
+  const app = createApp({ render: () => h(AgentView, { channel, state, mobile: false, keyboardVisible: false, active: active.value, status: () => 'working' }) })
   app.mount(host)
   cleanup = () => { app.unmount(); host.remove(); channel.dispose() }
-  return { state, host, channel, open, resize: () => resize([], {} as ResizeObserver) }
+  return { state, host, channel, open, active, resize: () => resize([], {} as ResizeObserver) }
 }
 it('keeps feed metadata stable during cold and warm thread opening without flashing an empty chat', async () => {
   let loading = deferred<void>()
@@ -88,6 +89,72 @@ it('renders only the original ask and an accessible reply link, never answer exc
   expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toContain('Waiting for input')
   child.connection = 'reconnecting'; await nextTick()
   expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toContain('Unknown')
+})
+it('marks unread thread replies with a dot and emphasized reply link without replacing running status', async () => {
+  const { host, state } = fixture()
+  Object.assign(state.entries[0]!, { unread: true })
+  await nextTick()
+  const link = host.querySelector<HTMLButtonElement>('.agent-ask-actions button')!
+  expect(link.classList.contains('has-unread')).toBe(true)
+  expect(link.querySelector('[aria-label="Unread replies"]')).not.toBeNull()
+  expect(link.textContent).toBe('3 replies')
+  expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toContain('Running')
+  Object.assign(state.entries[0]!, { unread: false })
+  await nextTick()
+  expect(link.classList.contains('has-unread')).toBe(false)
+  expect(link.querySelector('.unread-reply')).toBeNull()
+})
+it('keeps a New divider before the first unread assistant turn until the thread is closed', async () => {
+  const { host, state } = fixture()
+  const child = reactive(initialState())
+  Object.assign(child, { connection: 'ready', selected: 'root', messages: [
+    { key: 'row-1', role: 'user', text: 'Original first ask' },
+    { key: 'row-2', role: 'assistant', text: 'Already read answer' },
+    { key: 'row-3', role: 'user', text: 'Followup' },
+    { key: 'row-4', role: 'assistant', text: '', reasoning: { text: 'Check the fixture', active: false } },
+    { key: 'row-5', role: 'tool', text: 'Fixture result' },
+    { key: 'row-6', role: 'assistant', text: 'New answer' },
+  ] })
+  state.threads.set('root', { state: child, dispose() {}, canSend: () => false, canSteer: () => false } as unknown as ChatClient)
+  Object.assign(state.entries[0]!, { unread: true, unreadKey: 'row-6' })
+  state.selected = 'root'
+  await nextTick(); await nextTick()
+  const divider = host.querySelector('.unread-divider')!
+  expect(divider?.textContent).toBe('New')
+  expect(divider.previousElementSibling?.textContent).toContain('Followup')
+  expect(divider.nextElementSibling?.textContent).toContain('New answer')
+  Object.assign(state.entries[0]!, { unread: false, unreadKey: undefined })
+  await nextTick()
+  expect(host.querySelectorAll('.unread-divider')).toHaveLength(1)
+  state.selected = ''; await nextTick()
+  state.selected = 'root'; await nextTick(); await nextTick()
+  expect(host.querySelector('.unread-divider')).toBeNull()
+})
+it('acknowledges replies only in a visible thread following the latest messages', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const { host, state, channel, active } = fixture()
+  const reading = vi.fn()
+  Object.assign(channel, { setReading: reading })
+  const child = reactive(initialState())
+  Object.assign(child, { selected: 'root', connection: 'ready', messages: [{ key: 'root', role: 'user', text: 'Original first ask' }] })
+  state.threads.set('root', { state: child, dispose() {}, canSend: () => false, canSteer: () => false } as unknown as ChatClient)
+  state.selected = 'root'
+  await nextTick(); await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('root')
+  const scroll = host.querySelector<HTMLElement>('.agent-thread .chat-scroll')!
+  Object.defineProperties(scroll, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 200 } })
+  scroll.scrollTop = 100; scroll.dispatchEvent(new Event('scroll')); await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('')
+  scroll.scrollTop = 800; scroll.dispatchEvent(new Event('scroll')); await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('root')
+  visibility.mockReturnValue('hidden'); document.dispatchEvent(new Event('visibilitychange')); await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('')
+  visibility.mockReturnValue('visible'); document.dispatchEvent(new Event('visibilitychange')); await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('root')
+  active.value = false; await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('')
+  active.value = true; await nextTick()
+  expect(reading).toHaveBeenLastCalledWith('root')
 })
 it('shows proven reply totals, includes followups, and does not count activity-only turns or notices', async () => {
   const { host, state } = fixture()

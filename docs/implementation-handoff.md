@@ -93,7 +93,17 @@ transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
 lookup failures leave chats accessible with an explicit retry warning.
 
 The feed shows only the original ask and an inset thread link, not assistant
-answer excerpts. Exact reply totals count visible user/assistant turns after the
+answer excerpts. Background replies give that link a Slack-style unread dot and
+bold weight; the thread shows a thin New divider before its first observed unread assistant
+turn. A thread is acknowledged only while Agent is visible, the document is
+foregrounded, its controller is ready, and the reader follows the latest messages.
+Closing it, switching workspaces or scrolling up does not acknowledge new replies.
+Unread state is memory-only and scope-owned: no browser/server read receipts or
+cross-device read synchronization; reload establishes a fresh history baseline.
+Markers use durable assistant row IDs in the existing bounded latest-eight-row
+preview. Missing IDs do not invent boundaries; a long unseen gap can mark only
+the earliest unread reply still observed in that window.
+Exact reply totals count visible user/assistant turns after the
 root (including followups/steers), excluding tools, reasoning-only turns and
 system notices. Partial histories show `Replies` without an invented total.
 The chronological feed opens at its newest ask, including already-loaded mounts.

@@ -6,8 +6,9 @@ import { slashCommand } from './commands'
 import { conversationTurns, historyMessages } from './transcript'
 import type { HistoryPage, Message, SessionRow } from './types'
 
+type ReadingObservation = { reading: boolean; acknowledgement?: number }
 export type AgentClient = Pick<ChatClient, keyof ChatClient>
-export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; replyCount?: number; error?: string }
+export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; replyCount?: number; unread?: boolean; unreadKey?: string; error?: string }
 // Slack-style replies are visible user/assistant turns after the initial ask,
 // not raw rows, tool calls, reasoning-only turns or system notices.
 function visibleReplies(messages: Message[]) {
@@ -43,9 +44,13 @@ export class AgentChannel {
   private opening = 0
   private enabling?: Promise<void>
   private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images'] }
+  private reading = ''
+  private acknowledgements = new Map<string, number>()
+  private replyBaselines = new Map<string, number>()
   private previewing = new Set<string>()
+  private invalidatedPreviews = new Map<string, ReadingObservation>()
   private checkingMembership = new Set<string>()
-  private previews: Array<{ id: string; generation: number; refresh: boolean; resolve: () => void }> = []
+  private previews: Array<{ id: string; generation: number; refresh: boolean; observation: ReadingObservation; resolve: () => void }> = []
   private drafts = new Map<string, { draft: string; images: ReturnType<typeof initialState>['images'] }>()
   onChange: () => void = () => {}
   onReply: (session: SessionRow) => void = () => {}
@@ -66,8 +71,19 @@ export class AgentChannel {
   }
   private async create() {
     const client = this.make()
-    client.onReply = session => { this.onReply(session); this.onChange() }
     const generation = this.generation
+    client.onReply = session => {
+      if (!this.current(generation) || (session.profile || this.profile) !== this.profile) return
+      try { this.assertClient(client) } catch { return }
+      if (this.state.threads.get(session.id) !== client && !([this.state.root, this.state.recovery].includes(client) && client.state.selected === session.id)) return
+      const entry = this.state.entries.find(entry => entry.id === session.id)
+      if (entry) {
+        if (!this.isReading(entry.id)) entry.unread = true
+        if (this.previewing.has(entry.id)) this.invalidatedPreviews.set(entry.id, this.readingObservation(entry.id))
+        else void this.preview(entry.id, true)
+      }
+      this.onReply(session); this.onChange()
+    }
     await client.start(this.profile)
     if (!this.current(generation)) { client.dispose(); return client }
     try {
@@ -166,6 +182,7 @@ export class AgentChannel {
       await root.send()
       if (!this.current(generation)) return
       if (root.state.submission !== 'accepted') throw new Error(root.state.submission === 'unknown' ? 'Prompt outcome is unknown. Open the chat and check before sending again.' : root.state.error || 'Hermes did not accept the ask. Open the chat to recover.')
+      this.replyBaselines.set(root.state.selected, 0)
       this.state.threads.set(root.state.selected, root)
       await this.map(root, generation, draft)
       if (!this.current(generation)) return
@@ -289,19 +306,43 @@ export class AgentChannel {
       this.releaseForClassic(id)
     }
   }
-  close() { this.state.selected = ''; this.opening++ }
+  private isReading(id: string) {
+    const client = this.state.threads.get(id)
+    if (!client || this.reading !== id || this.state.selected !== id || client.state.selected !== id || client.state.connection !== 'ready') return false
+    try { this.assertClient(client); return true } catch { return false }
+  }
+  setReading(id: string): void {
+    this.reading = id
+    if (!id || !this.isReading(id)) { this.reading = ''; return }
+    const entry = this.state.entries.find(entry => entry.id === id)
+    if (entry) {
+      entry.unread = false; entry.unreadKey = undefined
+      const observed = this.state.threads.get(id)!.state.messages.flatMap(message => message.rowId === undefined ? [] : [message.rowId])
+      this.replyBaselines.set(id, Math.max(this.replyBaselines.get(id) || 0, ...observed))
+      this.acknowledgements.set(id, (this.acknowledgements.get(id) || 0) + 1)
+    }
+  }
+  close() { this.reading = ''; this.state.selected = ''; this.opening++ }
+  private readingObservation(id: string): ReadingObservation {
+    return { reading: this.isReading(id), acknowledgement: this.acknowledgements.get(id) }
+  }
   preview(id: string, refresh = false): Promise<void> {
-    if (this.previewing.has(id) || this.previews.some(row => row.id === id)) return Promise.resolve()
-    return new Promise(resolve => { this.previews.push({ id, generation: this.generation, refresh, resolve }); this.pumpPreviews() })
+    return this.queuePreview(id, refresh, this.readingObservation(id))
+  }
+  private queuePreview(id: string, refresh: boolean, observation: ReadingObservation): Promise<void> {
+    const queued = this.previews.find(row => row.id === id)
+    if (queued) { queued.refresh ||= refresh; return Promise.resolve() }
+    if (this.previewing.has(id)) return Promise.resolve()
+    return new Promise(resolve => { this.previews.push({ id, generation: this.generation, refresh, observation, resolve }); this.pumpPreviews() })
   }
   private pumpPreviews() {
     while (this.previewing.size < 2 && this.previews.length) {
       const row = this.previews.shift()!
       if (!this.current(row.generation)) { row.resolve(); continue }
-      void this.readPreview(row.id, row.refresh).finally(() => { row.resolve(); this.pumpPreviews() })
+      void this.readPreview(row.id, row.refresh, row.observation).finally(() => { row.resolve(); this.pumpPreviews() })
     }
   }
-  private async readPreview(id: string, refresh: boolean) {
+  private async readPreview(id: string, refresh: boolean, { reading, acknowledgement }: ReadingObservation) {
     const entry = this.state.entries.find(row => row.id === id)
     if (!entry || this.previewing.has(id) || this.previewing.size >= 2 || (!refresh && entry.ask !== undefined)) return
     const generation = this.generation
@@ -314,15 +355,35 @@ export class AgentChannel {
       if (!this.current(generation)) return
       const valid = (page: HistoryPage, limit: number) => page.session_id === id && page.profile === this.profile && Array.isArray(page.messages) && page.pagination?.offset === 0 && page.pagination.limit === limit && Number.isSafeInteger(page.pagination.returned) && page.pagination.returned >= 0 && page.pagination.returned <= limit && page.pagination.returned === page.messages.length
       if ((oldest && !valid(oldest, 1)) || !valid(latest, 8)) throw new Error('Chat replies are unavailable.')
+      if (this.invalidatedPreviews.has(id)) return
       if (oldest) {
         const root = historyMessages(oldest)[0]
         if (root?.role === 'user' && !root.kind) { entry.ask = root.text || 'Image'; entry.rootKey = root.key }
       }
       const messages = historyMessages(latest)
+      const baseline = this.replyBaselines.get(id)
+      const replies = conversationTurns(messages, false).flatMap(turn => turn.role === 'assistant' ? turn.blocks.flatMap(block =>
+        block.kind === 'text' && block.message.role === 'assistant' && !block.message.tool &&
+        !['async_delegation_complete', 'process_complete', 'slash_command', 'hidden'].includes(block.message.kind || '') &&
+        block.message.text.trim() && block.message.rowId !== undefined ? [block.message] : [],
+      ) : [])
+      const fresh = replies.filter(message => baseline !== undefined && message.rowId! > baseline)
+      if (fresh.length && !reading && !this.isReading(id) && acknowledgement === this.acknowledgements.get(id)) entry.unread = true
+      if (entry.unread && !entry.unreadKey) entry.unreadKey = (baseline === undefined ? replies.at(-1) : fresh[0])?.key
+      // Durable row IDs also order their row-* keys; stale windows must never lower the watermark.
+      const durableIds = latest.messages.flatMap(row => (row.id ?? row.row_id) === undefined ? [] : [row.id ?? row.row_id!])
+      this.replyBaselines.set(id, Math.max(baseline || 0, ...durableIds))
       entry.replyCount = latest.pagination.offset === 0 && latest.pagination.returned === latest.messages.length && latest.pagination.returned < latest.pagination.limit && messages[0]?.role === 'user' ? visibleReplies(messages) : undefined
       entry.error = ''
     } catch { if (this.current(generation)) entry.error = 'Chat replies unavailable. Open the thread or retry.' }
-    finally { if (this.current(generation)) this.previewing.delete(id) }
+    finally {
+      if (this.current(generation)) {
+        this.previewing.delete(id)
+        const observation = this.invalidatedPreviews.get(id)
+        this.invalidatedPreviews.delete(id)
+        if (observation) void this.queuePreview(id, true, observation)
+      }
+    }
   }
   dispose() {
     this.generation++; this.read++; this.opening++
@@ -331,6 +392,6 @@ export class AgentChannel {
     clients.forEach(client => client?.dispose())
     Object.assign(this.state, agentChannelState())
     this.previews.splice(0).forEach(row => row.resolve())
-    this.drafts.clear(); this.previewing.clear(); this.checkingMembership.clear(); this.key = ''
+    this.reading = ''; this.acknowledgements.clear(); this.replyBaselines.clear(); this.drafts.clear(); this.previewing.clear(); this.invalidatedPreviews.clear(); this.checkingMembership.clear(); this.key = ''
   }
 }

@@ -122,8 +122,11 @@ verified stable scope are required; missing scope or unsupported installations
 fall back to classic chat without reclassifying history. Minimal durable
 principal/endpoint/profile-scoped reference/order metadata is an explicitly
 owner-approved storage exception, separate from disposable authentication data;
-no transcript duplication, read tracking, source/title hacks or For later/save
-feature. See [contracts, lifecycle and evidence](experimental-agent-view.md).
+no transcript duplication, durable read tracking, source/title hacks or For later/save
+feature. Unread replies use session-local dots and bold reply links, with a New
+divider in the thread. Only the visible thread following the latest messages is
+marked read; reload or a scope change resets this transient state.
+See [contracts, lifecycle and evidence](experimental-agent-view.md).
 
 ## Deferred
 

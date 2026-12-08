@@ -17,6 +17,12 @@ async function followFeed() {
 }
 const selected = computed(() => props.state.threads.get(props.state.selected))
 const threadLoading = computed(() => !selected.value || selected.value.state.selected !== props.state.selected || !selected.value.state.messages.length && ['connecting', 'recovering', 'reconnecting'].includes(selected.value.state.connection))
+const threadFollowing = ref(false)
+const documentVisible = ref(document.visibilityState === 'visible')
+function trackVisibility() { documentVisible.value = document.visibilityState === 'visible' }
+watch(() => [props.active, documentVisible.value, threadFollowing.value, props.state.selected, selected.value?.state.connection, threadLoading.value], () => {
+  props.channel.setReading(props.active && documentVisible.value && threadFollowing.value && !threadLoading.value ? props.state.selected : '')
+}, { flush: 'post' })
 const userName = computed(() => props.state.root?.state.authRequired && props.state.root.state.identity !== 'Signed in' ? props.state.root.state.identity || 'You' : 'You')
 const visible = new Set<string>()
 let observer: IntersectionObserver | undefined
@@ -46,6 +52,7 @@ watch(() => [props.state.entries.length, props.active], () => {
   void followFeed()
 }, { flush: 'post' })
 onMounted(() => {
+  document.addEventListener('visibilitychange', trackVisibility)
   observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       const id = (entry.target as HTMLElement).dataset.agentId!
@@ -65,7 +72,7 @@ onMounted(() => {
     })
   }, 15000)
 })
-onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); clearInterval(timer) })
+onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); clearInterval(timer); document.removeEventListener('visibilitychange', trackVisibility); props.channel.setReading('') })
 </script>
 <template>
   <div class="agent-workspace" :class="{ 'agent-thread-open': state.selected }">
@@ -88,7 +95,7 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
             <article class="agent-ask" :class="{ selected: state.selected === entry.id }" :data-agent-id="entry.id">
               <p class="agent-question"><span class="agent-byline"><time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) }}</time><strong>{{ userName }}</strong></span> <span>{{ ask(entry) }}</span></p>
               <p v-if="entry.error" class="muted" role="status">{{ entry.error }} <button class="text-button" @click="channel.preview(entry.id)">Retry</button></p>
-              <div class="agent-ask-actions"><button class="text-button" :aria-label="`Open thread: ${replies(entry)}`" @click="channel.open(entry.id)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>{{ replies(entry) }}</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
+              <div class="agent-ask-actions"><button class="text-button" :class="{ 'has-unread': entry.unread }" :aria-label="`Open thread: ${replies(entry)}${entry.unread ? ', unread replies' : ''}`" @click="channel.open(entry.id)"><span v-if="entry.unread" class="unread-reply" role="img" aria-label="Unread replies"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>{{ replies(entry) }}</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
             </article>
           </template>
         </div>
@@ -101,7 +108,7 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
       <template v-else-if="selected">
         <div v-if="selected.state.error" class="banner warning" role="alert">{{ selected.state.error }}<button v-if="selected.state.connection === 'failed'" @click="selected.connect()">Reconnect</button></div>
         <div v-if="selected.state.uncertain" class="banner warning" role="alert">The last send may have reached Hermes. Check the chat before sending again.<button :disabled="selected.state.connection !== 'ready'" @click="selected.acknowledgeUncertain()">I’ve checked; keep editing</button></div>
-        <ChatSurface :key="state.selected" :state="selected.state" :chat="selected" :mobile="mobile" :keyboard-visible="keyboardVisible" inline-reply input-id="agent-reply" placeholder="Reply in thread…" input-label="Reply in thread" @focus="emit('focus')" @blur="emit('blur')" />
+        <ChatSurface :key="state.selected" :state="selected.state" :chat="selected" :mobile="mobile" :keyboard-visible="keyboardVisible" :unread-key="state.entries.find(entry => entry.id === state.selected)?.unreadKey" inline-reply input-id="agent-reply" placeholder="Reply in thread…" input-label="Reply in thread" @following="threadFollowing = $event" @focus="emit('focus')" @blur="emit('blur')" />
       </template>
     </section>
   </div>

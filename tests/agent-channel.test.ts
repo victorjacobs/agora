@@ -22,6 +22,275 @@ function fixture() {
   channel.scope('https://hermes.test', 'alice', 'work')
   return { state, api, clients, channel }
 }
+it('marks a fresh background answer unread and pins its first durable reply key', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const messages = [{ id: 1, role: 'user', content: 'New ask' }, { id: 2, role: 'assistant', content: 'Answer' }]
+  vi.mocked(api.request).mockImplementation(async () => ({ session_id: 'stored-1', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } }))
+  clients[0]!.onReply({ id: 'stored-1', profile: 'work' })
+  expect(state.entries[0]!.unread).toBe(true)
+  await vi.waitFor(() => expect(state.entries[0]!.unreadKey).toBe('row-2'))
+  messages.push({ id: 3, role: 'assistant', content: 'Another answer' })
+  await channel.preview('stored-1', true)
+  expect(state.entries[0]!.unreadKey).toBe('row-2')
+})
+
+it('acknowledges only a ready owning selected thread and leaves offscreen replies unread', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const owner = clients[0]!
+  const entry = state.entries[0]!
+  const messages = [{ id: 1, role: 'user', content: 'New ask' }, { id: 2, role: 'assistant', content: 'Answer' }]
+  vi.mocked(api.request).mockImplementation(async () => ({ session_id: entry.id, profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } }))
+  await channel.preview(entry.id, true)
+  channel.setReading(entry.id)
+  expect(entry.unread).toBe(true)
+  state.selected = entry.id
+  owner.state.connection = 'recovering'
+  channel.setReading(entry.id)
+  expect(entry.unread).toBe(true)
+  owner.state.connection = 'ready'
+  owner.state.selected = 'another'
+  channel.setReading(entry.id)
+  expect(entry.unread).toBe(true)
+  owner.state.selected = entry.id
+  channel.setReading(entry.id)
+  expect(entry.unread).toBeFalsy()
+  expect(entry.unreadKey).toBeUndefined()
+  messages.push({ id: 3, role: 'user', content: 'Followup' }, { id: 4, role: 'assistant', content: 'While following' })
+  owner.onReply({ id: entry.id, profile: 'work' })
+  await vi.waitFor(() => expect(entry.replyCount).toBe(3))
+  expect(entry.unread).toBeFalsy()
+  channel.setReading('')
+  messages.push({ id: 5, role: 'assistant', content: 'Offscreen with same selection' })
+  owner.onReply({ id: entry.id, profile: 'work' })
+  await vi.waitFor(() => expect(entry.unreadKey).toBe('row-5'))
+  expect(entry.unread).toBe(true)
+  channel.setReading('')
+  expect(entry.unread).toBe(true)
+})
+
+it('does not resurrect acknowledged replies from a preview already in flight', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const owner = clients[0]!, entry = state.entries[0]!
+  state.selected = entry.id
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValueOnce(pending.promise)
+  const preview = channel.preview(entry.id, true)
+  entry.unread = true
+  channel.setReading(entry.id)
+  channel.setReading('')
+  pending.resolve({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Already seen' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await preview
+  expect(owner.state.selected).toBe(entry.id)
+  expect(entry.unread).toBeFalsy()
+  expect(entry.unreadKey).toBeUndefined()
+})
+
+it('baselines existing history without replay, then detects unseen durable assistant rows independently of counts', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  const entry = state.entries[0]!
+  let messages = [{ id: 1, role: 'user', content: 'Original root' }, { id: 2, role: 'assistant', content: 'Old answer' }]
+  vi.mocked(api.request).mockImplementation(async () => ({ session_id: entry.id, profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } }))
+  await channel.preview(entry.id, true)
+  expect(entry.unread).toBeFalsy()
+  await channel.preview(entry.id, true)
+  expect(entry.unreadKey).toBeUndefined()
+  messages = [{ id: 3, role: 'user', content: 'Followup' }, { id: 4, role: 'assistant', content: 'New answer, same total' }]
+  await channel.preview(entry.id, true)
+  expect(entry.replyCount).toBe(1)
+  expect(entry.unread).toBe(true)
+  expect(entry.unreadKey).toBe('row-4')
+})
+
+it('does not re-mark replies read in the thread before the feed preview catches up', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  let messages = [{ id: 1, role: 'user', content: 'Original root' }]
+  vi.mocked(api.request).mockImplementation(async () => ({ session_id: 'existing', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } }))
+  await channel.preview('existing', true)
+  await channel.open('existing')
+  const client = clients.at(-1)!
+  client.state.selected = 'existing'
+  client.state.messages = [{ key: 'row-2', rowId: 2, role: 'assistant', text: 'Seen in recovered thread' }]
+  channel.setReading('existing')
+  channel.close()
+  messages = [{ id: 2, role: 'assistant', content: 'Seen in recovered thread' }]
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unread).toBeFalsy()
+})
+
+it('ignores user followups, tool-only, reasoning-only, notices and rows without durable keys', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  let messages: import('../src/hermes/types').HistoryPage['messages'] = [{ id: 1, role: 'user', content: 'Original root' }]
+  vi.mocked(api.request).mockImplementation(async () => ({ session_id: 'existing', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } }))
+  await channel.preview('existing', true)
+  messages = [
+    { id: 2, role: 'user', content: 'Followup' },
+    { id: 3, role: 'assistant', content: '', reasoning: 'Thinking', tool_calls: [{ name: 'tool' }] },
+    { id: 4, role: 'tool', content: 'Tool result' },
+    { id: 5, role: 'assistant', content: 'Notice', display_kind: 'async_delegation_complete' },
+    { id: 6, role: 'system', content: 'Process notice', display_kind: 'process_complete' },
+    { id: 7, role: 'assistant', content: 'Internal', display_kind: 'internal_notification' },
+    { role: 'assistant', content: 'No durable key' },
+  ]
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unread).toBeFalsy()
+  expect(state.entries[0]!.unreadKey).toBeUndefined()
+  messages = [{ row_id: 8, role: 'assistant', content: 'Visible answer' }]
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unreadKey).toBe('row-8')
+})
+
+it('preserves unread and its baseline through failed reads, refresh, trim and stale history windows', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.entries = [{ id: 'existing', order: 1, created: 1, ask: 'Original root' }]
+  let messages = [{ id: 1, role: 'user', content: 'Original root' }]
+  const history = async () => ({ session_id: 'existing', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 8 } })
+  vi.mocked(api.request).mockImplementation(history)
+  await channel.preview('existing', true)
+  await channel.open('existing')
+  clients.at(-1)!.state.selected = 'existing'
+  messages = [{ id: 2, role: 'assistant', content: 'New answer' }]
+  await channel.preview('existing', true)
+  channel.close(); channel.trim()
+  expect(state.threads.has('existing')).toBe(false)
+  expect(state.entries[0]!.unreadKey).toBe('row-2')
+  vi.mocked(api.request).mockRejectedValueOnce(new Error('Offline'))
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unreadKey).toBe('row-2')
+  expect(state.entries[0]!.error).toMatch(/unavailable/i)
+  vi.mocked(api.request).mockResolvedValueOnce({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'existing', order: 1, created: 1, unread: false }], hasMore: false })
+  await channel.refresh()
+  expect(state.entries[0]!.unreadKey).toBe('row-2')
+  await channel.open('existing')
+  clients.at(-1)!.state.selected = 'existing'
+  channel.setReading('existing'); channel.setReading('')
+  vi.mocked(api.request).mockImplementation(history)
+  messages = [{ id: 1, role: 'user', content: 'Stale window' }]
+  await channel.preview('existing', true)
+  messages = [{ id: 2, role: 'assistant', content: 'Previously seen answer' }]
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unread).toBeFalsy()
+  messages = [{ id: 3, role: 'assistant', content: 'New after eviction' }]
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unreadKey).toBe('row-3')
+})
+
+it('clears unread baselines on scope reset and fences late callbacks and previews', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const owner = clients[0]!, entry = state.entries[0]!
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValueOnce(pending.promise)
+  const preview = channel.preview(entry.id, true)
+  const onReply = vi.fn()
+  channel.onReply = onReply
+  channel.scope('https://hermes.test', 'bob', 'work')
+  channel.scope('https://hermes.test', 'alice', 'work')
+  state.entries = [{ id: entry.id, order: 1, created: 1, ask: 'New scope' }]
+  owner.onReply({ id: entry.id, profile: 'work' })
+  pending.resolve({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Old scope' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await preview
+  expect(onReply).not.toHaveBeenCalled()
+  expect(state.entries[0]!.unread).toBeFalsy()
+  vi.mocked(api.request).mockResolvedValue({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Existing baseline' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await channel.preview(entry.id, true)
+  expect(state.entries[0]!.unread).toBeFalsy()
+})
+
+it('refreshes again after a live completion invalidates an older in-flight preview', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const entry = state.entries[0]!, owner = clients[0]!
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValueOnce(pending.promise).mockResolvedValue({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'New answer' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  const preview = channel.preview(entry.id, true)
+  owner.onReply({ id: entry.id, profile: 'work' })
+  pending.resolve({ session_id: entry.id, profile: 'work', messages: [{ id: 1, role: 'user', content: 'Old preview' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await preview
+  await vi.waitFor(() => expect(entry.unreadKey).toBe('row-2'))
+  expect(entry.unread).toBe(true)
+})
+
+it('rejects wrong-scope and evicted-controller reply callbacks without preview requests', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const entry = state.entries[0]!, owner = clients[0]!
+  vi.mocked(api.request).mockClear()
+  owner.onReply({ id: entry.id, profile: 'other' })
+  owner.state.principal = 'bob'
+  owner.onReply({ id: entry.id, profile: 'work' })
+  owner.state.principal = 'alice'
+  expect(entry.unread).toBeFalsy()
+  owner.state.running = false
+  channel.trim()
+  owner.onReply({ id: entry.id, profile: 'work' })
+  expect(entry.unread).toBeFalsy()
+  expect(api.request).not.toHaveBeenCalled()
+})
+
+it('keeps a followed live reply read when its history refresh settles after leaving the thread', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const entry = state.entries[0]!, owner = clients[0]!
+  state.selected = entry.id
+  channel.setReading(entry.id)
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValueOnce(pending.promise)
+  owner.onReply({ id: entry.id, profile: 'work' })
+  channel.setReading('')
+  pending.resolve({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Seen live' }], pagination: { returned: 1, offset: 0, limit: 8 } })
+  await vi.waitFor(() => expect(entry.error).toBe(''))
+  expect(entry.unread).toBeFalsy()
+  expect(entry.unreadKey).toBeUndefined()
+})
+
+it('keeps a followed completion read when bounded previews postpone its refresh until after leaving', async () => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  state.root!.state.draft = 'New ask'
+  await channel.launch()
+  const entry = state.entries[0]!, owner = clients[0]!
+  state.entries.push({ id: 'busy-1', order: 2, created: 1, ask: 'Busy one' }, { id: 'busy-2', order: 3, created: 1, ask: 'Busy two' })
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async path => {
+    const id = path.split('/')[3]!
+    if (id.startsWith('busy')) await pending.promise
+    return { session_id: id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Answer' }], pagination: { returned: 1, offset: 0, limit: 8 } }
+  })
+  const previews = [channel.preview('busy-1', true), channel.preview('busy-2', true)]
+  state.selected = entry.id
+  channel.setReading(entry.id)
+  owner.onReply({ id: entry.id, profile: 'work' })
+  channel.setReading('')
+  pending.resolve(undefined)
+  await Promise.all(previews)
+  await vi.waitFor(() => expect(entry.error).toBe(''))
+  expect(entry.unread).toBeFalsy()
+})
+
 it('filters old Agent members outside the feed window with bounded reference-only lookups', async () => {
   const { state, channel, api, clients } = fixture()
   await channel.enable()

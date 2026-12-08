@@ -14,8 +14,8 @@ import CommandApprovalCard from './CommandApprovalCard.vue'
 import ImageAttachments from './ImageAttachments.vue'
 import SlashCommands from './SlashCommands.vue'
 import ComposerSettings from './ComposerSettings.vue'
-const props = withDefaults(defineProps<{ state: ChatState; chat: Pick<ChatClient, keyof ChatClient>; mobile: boolean; keyboardVisible?: boolean; disabled?: boolean; composerOnly?: boolean; inlineReply?: boolean; inputId?: string; placeholder?: string; inputLabel?: string; lockDraft?: boolean; slashCommands?: boolean; submit?: () => Promise<void> }>(), { inputId: 'prompt', placeholder: 'Message Hermes…', inputLabel: 'Message Hermes', slashCommands: true })
-const emit = defineEmits<{ focus: []; blur: [] }>()
+const props = withDefaults(defineProps<{ state: ChatState; chat: Pick<ChatClient, keyof ChatClient>; mobile: boolean; keyboardVisible?: boolean; disabled?: boolean; composerOnly?: boolean; inlineReply?: boolean; unreadKey?: string; inputId?: string; placeholder?: string; inputLabel?: string; lockDraft?: boolean; slashCommands?: boolean; submit?: () => Promise<void> }>(), { inputId: 'prompt', placeholder: 'Message Hermes…', inputLabel: 'Message Hermes', slashCommands: true })
+const emit = defineEmits<{ focus: []; blur: []; following: [value: boolean] }>()
 const transcript = ref<HTMLElement>()
 const scrolling = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
@@ -28,6 +28,11 @@ const inlineScrolling = computed(() => props.inlineReply && !props.mobile)
 const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
 const displayedItems = computed(() => conversationTimeline(props.state.messages, props.state.tasks, props.state.running))
+const unreadBoundary = ref(props.unreadKey)
+watch(() => props.unreadKey, key => { if (key && !unreadBoundary.value) unreadBoundary.value = key }, { flush: 'sync' })
+const unreadTurn = computed(() => displayedItems.value.find(item => item.kind === 'turn' && item.turn.blocks.some(block =>
+  block.kind === 'text' ? block.message.key === unreadBoundary.value : block.messages.some(message => message.key === unreadBoundary.value),
+))?.key)
 const daySeparators = computed(() => timelineDays(displayedItems.value))
 const activeTurnKey = computed(() => {
   const latest = displayedItems.value.findLast(item => item.kind === 'turn')
@@ -80,8 +85,9 @@ function resizeComposer() { const input = composer.value; if (!input) return; in
 watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, props.state.running, props.state.activity, ...props.state.tasks.map(task => `${task.key}:${task.status}`), ...(props.inlineReply ? [props.state.images.length, props.state.processError, ...props.state.processes.map(process => `${process.id}:${process.status}`)] : [])], () => { if (following.value) void scrollToLatest(false) }, { flush: 'post' })
 watch(() => props.state.selected, () => { following.value = true; void scrollToLatest() })
 watch([() => props.state.draft, composer, () => props.mobile, () => props.inlineReply], resizeComposer, { flush: 'post' })
-onMounted(() => window.addEventListener('resize', resizeComposer))
-onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
+watch(following, value => emit('following', value), { flush: 'post' })
+onMounted(() => { window.addEventListener('resize', resizeComposer); emit('following', following.value) })
+onBeforeUnmount(() => { window.removeEventListener('resize', resizeComposer); emit('following', false) })
 </script>
 <template>
   <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'inline-reply': inlineReply, 'inline-flow': inlineScrolling }">
@@ -95,6 +101,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', resizeComposer))
           </div>
           <template v-for="item in displayedItems" :key="item.key">
             <h2 v-if="daySeparators.has(item.key)" class="chat-day"><time :datetime="daySeparators.get(item.key)!.iso">{{ daySeparators.get(item.key)!.label }}</time></h2>
+            <div v-if="item.key === unreadTurn" class="unread-divider" role="separator" aria-label="New replies"><span>New</span></div>
             <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :user-name="userName" :profile="state.profile" :thinking="showingThinking && item.key === activeTurnKey" :running="item.key === activeTurnKey" :status="state.activity" :activity-open="activityChoices.get(item.key) || false" @activity-toggle="activityChoices.set(item.key, $event)" @image-load="scrollToLatest(false)" />
             <BackgroundTasks v-else :tasks="item.tasks" error="" :connected="true" />
           </template>
