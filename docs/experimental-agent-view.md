@@ -66,10 +66,12 @@ Agent metadata request, using the existing Node SQLite infrastructure without
 another dependency. Its private directory/file modes are `0700`/`0600`. Run one
 bridge process per deployment, as required by the existing authentication bridge.
 
-The database holds only a hash of the verified principal and canonical endpoint,
+The database holds a hash of the verified principal and canonical endpoint,
 explicit profile, stored Hermes chat ID, monotonic ordering and creation time.
-It contains no transcript, title, prompt, credentials, runtime ID, browser-session
-ID, read tracking or duplicated agent execution state. Each authenticated request
+It also caches Hermes titles, activity timestamps, proven visible reply counts,
+durable reply IDs, cache freshness and monotonic read watermarks. It contains no
+transcript, prompt, assistant response, reasoning, tool output, credentials,
+runtime ID, browser-session ID or duplicated execution state. Each authenticated request
 re-verifies identity server-side. The client cannot choose an owner. Membership writes require an exact current
 endpoint/principal/profile scope precondition, so a delayed write from an earlier
 login is rejected before storage rather than only ignored after its response. Mutations
@@ -87,7 +89,7 @@ before starting Agora. Do not copy a live SQLite file with an ordinary file copy
 Do not include the plaintext credential cache `sessions.sqlite` in the same
 ordinary backup rule. There is deliberately no expiry, logout cascade or
 navigation cleanup for application references. Removing the application database deliberately
-loses Agent placement/order only; Hermes history remains intact. Do not delete it
+loses Agent placement/order, cached summaries and read watermarks; Hermes history remains intact. Do not delete it
 as routine auth-cache cleanup.
 
 The NixOS module sets `AGORA_APP_DB=/var/lib/agora/application.sqlite` and retains
@@ -95,8 +97,9 @@ The NixOS module sets `AGORA_APP_DB=/var/lib/agora/application.sqlite` and retai
 `sessionPersistence=false`. That option controls **only** the disposable auth
 cache. Back up the application file selectively, not the whole mixed state
 directory. No operator data migration or deployment is performed by this change.
-The owner's explicit approval of minimal durable Agent metadata supersedes the
-old sole-database-exception wording; AGENTS.md records that narrow exception.
+The owner's explicit approval of server-side titles, counts, timestamps and unread
+metadata extends the original reference-only storage exception. It does not
+authorize storing conversation contents or reading Hermes internals.
 
 ## Failure and bounded-read behavior
 
@@ -112,15 +115,21 @@ text and images behind **Keep editing draft**; that explicit action only prepare
 a client and restores the draft, without creating or sending a chat. Check an uncertain chat before deciding whether
 to send again. No custom source markers or title hacks are used.
 
-The feed loads a newest chronological window of 40 references, then pages older
-ones by a monotonic cursor. Each card shows only the original ask and an inset
-reply link, not an assistant-answer excerpt. Exact counts cover visible replies
-after the root, including followups/steers but not tools or reasoning-only rows;
-partial history shows `Replies` without a numeric total. Deep-linked older threads require an exact,
-owner-scoped membership lookup. Only visible/near-visible cards queue previews,
-with two concurrent reads; each reads one oldest message and at most eight latest
-messages without inline image bytes. Full rich history is fetched only for the
-selected thread through the existing history/recovery implementation. Background
+The feed loads a newest chronological window of 40 references with cached summaries,
+then pages older ones by a monotonic cursor. A warm feed needs no per-chat browser
+history reads: it shows cached Hermes titles, counts and unread state immediately.
+A fresh ask can retain its original text in memory, but it is never stored in the
+summary cache. Assistant excerpts are not shown in the feed. Stale/missing cache
+rows refresh server-side with bounded concurrency, coalescing and failure backoff;
+the client uses bounded consolidated snapshot followups while refreshes are pending.
+Exact counts cover visible replies after the root, including followups/steers but
+not tools, reasoning-only rows or system notices. Counts remain unknown when the
+bounded read cannot prove completeness; raw message totals are never called replies.
+Deep-linked older threads require an exact owner-scoped membership lookup, which
+does not launch background history scans. Full rich history is fetched in the
+browser only for the selected thread through existing history/recovery. Older
+bridges retain the two-concurrent-preview fallback (one oldest/eight latest rows).
+Background
 ask sockets retain live execution events; only the selected Agent thread polls
 task/process details. Each isolated client is immutably bound to its expected verified endpoint,
 principal and profile. Reconnect re-verifies the scope before WebSocket attachment,

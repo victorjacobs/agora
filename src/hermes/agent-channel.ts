@@ -8,7 +8,9 @@ import type { HistoryPage, Message, SessionRow } from './types'
 
 type ReadingObservation = { reading: boolean; acknowledgement?: number }
 export type AgentClient = Pick<ChatClient, keyof ChatClient>
-export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; replyCount?: number; unread?: boolean; unreadKey?: string; error?: string }
+export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; title?: string; updated?: number; latestReplyId?: number; readThrough?: number; cachedAt?: number; replyCount?: number; unread?: boolean; unreadKey?: string; error?: string }
+type Metadata = { scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean; summaryCache?: boolean; summaryPending?: boolean }
+type EntryMetadata = Omit<Metadata, 'entries' | 'hasMore'> & { entry: unknown }
 // Slack-style replies are visible user/assistant turns after the initial ask,
 // not raw rows, tool calls, reasoning-only turns or system notices.
 function visibleReplies(messages: Message[]) {
@@ -22,17 +24,36 @@ function visibleReplies(messages: Message[]) {
 export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof initialState>): number | undefined {
   if (!state || ['connecting', 'recovering'].includes(state.connection) || !state.selected && !state.messages.length) return entry.replyCount
   const first = state.messages.find(message => message.role === 'user' && !message.kind)
-  if (state.hasOlder || !first || (state.historyOffset === 0 && first.key !== entry.rootKey)) return undefined
+  if (state.hasOlder || !first || (state.historyOffset === 0 && first.key !== entry.rootKey && entry.cachedAt === undefined)) return entry.cachedAt === undefined ? undefined : entry.replyCount
   return visibleReplies(state.messages)
 }
 export function agentChannelState() {
-  return { entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
+  return { entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', summaryCache: false, root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
 }
 export type AgentChannelState = ReturnType<typeof agentChannelState>
 function reference(value: unknown): AgentEntry {
   const row = value as AgentEntry | null
   if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(row.id) || !Number.isSafeInteger(row.order) || row.order <= 0 || !Number.isSafeInteger(row.created) || row.created < 0) throw new Error('Agent metadata response is invalid. Refresh before continuing.')
   return { id: row.id, order: row.order, created: row.created }
+}
+function cachedReference(value: unknown, cache: boolean): AgentEntry {
+  const entry = reference(value)
+  if (!cache) return entry
+  const row = value as Record<string, unknown>
+  const fields = ['title', 'updated', 'replyCount', 'latestReplyId', 'readThrough', 'unread', 'unreadKey', 'cachedAt']
+  if (!fields.some(field => field in row)) return entry
+  const durable = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
+  for (const field of fields) {
+    if (!(field in row)) continue
+    const value = row[field]
+    const valid = field === 'title' ? typeof value === 'string' && value.length <= 512
+      : field === 'unread' ? typeof value === 'boolean'
+      : field === 'unreadKey' ? value === undefined || typeof value === 'string' && /^row-\d+$/.test(value) && durable(Number(value.slice(4)))
+      : field === 'replyCount' ? value === null || durable(value) : durable(value)
+    if (!valid) throw new Error('Agent summary response is invalid.')
+    Object.assign(entry, { [field]: field === 'replyCount' && value === null ? undefined : value })
+  }
+  return entry
 }
 export class AgentChannel {
   private key = ''
@@ -46,6 +67,14 @@ export class AgentChannel {
   private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images'] }
   private reading = ''
   private acknowledgements = new Map<string, number>()
+  private pendingReplies = new Map<string, number>()
+  private summaryTimer?: ReturnType<typeof setTimeout>
+  private summaryPolls = 0
+  private cacheRefreshes = new Map<string, Array<() => void>>()
+  private refreshingCache = false
+  private readWatermarks = new Map<string, number>()
+  private persistedReads = new Map<string, number>()
+  private writingReads = new Set<string>()
   private replyBaselines = new Map<string, number>()
   private previewing = new Set<string>()
   private invalidatedPreviews = new Map<string, ReadingObservation>()
@@ -69,6 +98,104 @@ export class AgentChannel {
   private assertClient(client: AgentClient) {
     if (client.state.principal !== this.principal || client.state.endpoint !== this.endpoint || client.state.launchProfile !== this.profile || client.state.profile !== this.profile) throw new Error('Authenticated Hermes scope changed. Reopen Agent view before sending.')
   }
+  private metadataEntries(result: Metadata) {
+    if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > 40 || typeof result.hasMore !== 'boolean' || (result.summaryCache !== undefined && typeof result.summaryCache !== 'boolean') || (result.summaryCache === true && typeof result.summaryPending !== 'boolean')) throw new Error('Agent metadata response is invalid.')
+    const entries = result.entries.map(row => cachedReference(row, result.summaryCache === true))
+    if (new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('Agent metadata contains duplicate entries.')
+    return entries
+  }
+  private followSummaries(pending: boolean) {
+    if (!pending) {
+      clearTimeout(this.summaryTimer); this.summaryTimer = undefined; this.summaryPolls = 0
+      return
+    }
+    if (this.summaryTimer !== undefined || this.summaryPolls >= 20) return
+    const generation = this.generation
+    this.summaryTimer = setTimeout(() => {
+      this.summaryTimer = undefined
+      if (!this.current(generation)) return
+      this.summaryPolls++
+      void this.refresh()
+    }, 1500)
+  }
+  private queueCacheRefresh(id: string): Promise<void> {
+    if (!this.key || !this.state.entries.some(entry => entry.id === id)) return Promise.resolve()
+    const promise = new Promise<void>(resolve => {
+      const waiting = this.cacheRefreshes.get(id) || []
+      waiting.push(resolve); this.cacheRefreshes.set(id, waiting)
+    })
+    if (!this.refreshingCache) void this.refreshCache()
+    return promise
+  }
+  private async refreshCache() {
+    const generation = this.generation
+    this.refreshingCache = true
+    await Promise.resolve()
+    try {
+      while (this.current(generation) && this.cacheRefreshes.size) {
+        const batch = [...this.cacheRefreshes].slice(0, 40)
+        batch.forEach(([id]) => this.cacheRefreshes.delete(id))
+        try {
+          const ids = batch.map(([id]) => id)
+          const result = await this.api.request<Metadata>(this.path(), { method: 'POST', body: JSON.stringify({ scope: this.key, action: 'refresh', ids }) })
+          if (!this.current(generation)) return
+          const entries = this.metadataEntries(result)
+          if (result.summaryCache !== true || result.hasMore !== false || entries.some(entry => !ids.includes(entry.id))) throw new Error('Invalid Agent refresh response.')
+          entries.forEach(entry => this.mergeEntry(entry))
+          this.summaryPolls = 0
+          this.followSummaries(result.summaryPending === true)
+          await this.refresh()
+        } catch {
+          if (this.current(generation)) this.state.error = 'Agent summaries unavailable. Retry refresh.'
+        } finally { batch.forEach(([, waiting]) => waiting.forEach(resolve => resolve())) }
+      }
+    } finally { if (this.current(generation)) this.refreshingCache = false }
+  }
+  private mergeEntry(incoming: AgentEntry): AgentEntry {
+    const old = this.state.entries.find(entry => entry.id === incoming.id)
+    if (incoming.cachedAt === undefined && incoming.readThrough === undefined) return old ? Object.assign(old, incoming) : incoming
+    const id = incoming.id
+    this.persistedReads.set(id, Math.max(this.persistedReads.get(id) || 0, incoming.readThrough || 0))
+    const watermark = Math.max(this.readWatermarks.get(id) || 0, this.persistedReads.get(id) || 0, old?.readThrough || 0)
+    this.readWatermarks.set(id, watermark)
+    // Receipt responses and concurrent snapshots may contain an older summary.
+    const stale = old?.cachedAt !== undefined && (incoming.cachedAt === undefined || incoming.cachedAt < old.cachedAt || incoming.latestReplyId! < (old.latestReplyId || 0))
+    const entry = stale ? old! : old ? Object.assign(old, incoming) : incoming
+    entry.readThrough = watermark
+    const pendingReply = this.pendingReplies.get(id)
+    if (pendingReply !== undefined && (entry.latestReplyId || 0) > pendingReply) this.pendingReplies.delete(id)
+    if (this.pendingReplies.has(id)) entry.unread = true
+    else if ((entry.latestReplyId || 0) <= watermark) { entry.unread = false; entry.unreadKey = undefined }
+    if (this.isReading(id)) this.setReading(id)
+    return entry
+  }
+  private async persistRead(id: string) {
+    if (!this.key || !this.state.summaryCache || this.writingReads.has(id) || (this.readWatermarks.get(id) || 0) <= (this.persistedReads.get(id) || 0)) return
+    const generation = this.generation
+    this.writingReads.add(id)
+    let succeeded = false
+    try {
+      await Promise.resolve()
+      if (!this.current(generation)) return
+      const readThrough = this.readWatermarks.get(id) || 0
+      const result = await this.api.request<EntryMetadata>(this.path(), { method: 'POST', body: JSON.stringify({ scope: this.key, action: 'read', id, readThrough }) })
+      if (!this.current(generation)) return
+      const entry = cachedReference(result.entry, true)
+      if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || result.summaryCache !== true || entry.id !== id || entry.readThrough === undefined || entry.readThrough < readThrough) throw new Error('Invalid read receipt.')
+      this.mergeEntry(entry).error = ''
+      succeeded = true
+    } catch {
+      if (this.current(generation)) {
+        const entry = this.state.entries.find(entry => entry.id === id)
+        if (entry) entry.error = 'Read status not saved. Reopen the thread to retry.'
+      }
+    } finally {
+      if (this.current(generation)) {
+        this.writingReads.delete(id)
+        if (succeeded) void this.persistRead(id)
+      }
+    }
+  }
   private async create() {
     const client = this.make()
     const generation = this.generation
@@ -78,7 +205,10 @@ export class AgentChannel {
       if (this.state.threads.get(session.id) !== client && !([this.state.root, this.state.recovery].includes(client) && client.state.selected === session.id)) return
       const entry = this.state.entries.find(entry => entry.id === session.id)
       if (entry) {
-        if (!this.isReading(entry.id)) entry.unread = true
+        if (!this.isReading(entry.id)) {
+          entry.unread = true
+          if (this.state.summaryCache) this.pendingReplies.set(entry.id, Math.max(entry.latestReplyId || 0, entry.readThrough || 0))
+        } else if (this.state.summaryCache) this.setReading(entry.id)
         if (this.previewing.has(entry.id)) this.invalidatedPreviews.set(entry.id, this.readingObservation(entry.id))
         else void this.preview(entry.id, true)
       }
@@ -145,16 +275,16 @@ export class AgentChannel {
     this.state.loading = true
     try {
       const before = more ? this.state.entries[0]?.order || 0 : 0
-      const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean }>(`${this.path()}&before=${before}`)
+      const result = await this.api.request<Metadata>(`${this.path()}&before=${before}`)
       if (!this.current(generation) || read !== this.read) return
-      if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > 40 || typeof result.hasMore !== 'boolean') throw new Error('Agent metadata response is invalid.')
-      const entries = result.entries.map(reference)
+      const entries = this.metadataEntries(result)
       if (entries.some((entry, index) => (index > 0 && entry.order <= entries[index - 1]!.order) || (before > 0 && entry.order >= before)) || new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('Agent metadata order is invalid.')
-      const old = new Map(this.state.entries.map(entry => [entry.id, entry]))
-      const merged = entries.map(entry => old.has(entry.id) ? Object.assign(old.get(entry.id)!, entry) : entry)
+      const merged = entries.map(entry => this.mergeEntry(entry))
       // A refresh of page one must not drop already loaded pages or locally acknowledged roots.
       this.state.entries = [...new Map([...this.state.entries, ...merged].map(entry => [entry.id, entry])).values()].sort((a, b) => a.order - b.order)
       this.state.hasMore = more || this.state.entries.length <= 40 ? result.hasMore : this.state.hasMore
+      this.state.summaryCache = result.summaryCache === true
+      this.followSummaries(result.summaryPending === true)
       this.state.loaded = true; this.state.error = this.state.recovery ? this.state.error : ''
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent metadata is unavailable.' }
     finally { if (this.current(generation) && read === this.read) this.state.loading = false }
@@ -204,18 +334,21 @@ export class AgentChannel {
     } finally { if (this.current(generation)) this.state.busy = false }
   }
   private async map(client: AgentClient, generation: number, rootAsk?: string) {
-    const result = await this.api.request<{ scope: string; principal: string; profile: string; entry: unknown }>(this.path(), { method: 'POST', body: JSON.stringify({ id: client.state.selected, scope: this.key }) })
+    const result = await this.api.request<EntryMetadata>(this.path(), { method: 'POST', body: JSON.stringify({ id: client.state.selected, scope: this.key }) })
     if (!this.current(generation)) return
-    const entry = reference(result.entry)
+    const entry = cachedReference(result.entry, result.summaryCache === true)
     if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || entry.id !== client.state.selected) throw new Error('Agent membership was not confirmed. The real chat remains in classic history.')
     if (this.state.entries.some(row => row.id !== entry.id && row.order === entry.order)) throw new Error('Agent membership order was not confirmed.')
+    const merged = this.mergeEntry(entry)
     if (!this.state.entries.some(row => row.id === entry.id)) {
       if (rootAsk !== undefined) {
-        entry.ask = rootAsk.trim() || 'Image'
-        entry.rootKey = client.state.messages.find(message => message.role === 'user' && !message.kind)?.key
+        merged.ask = rootAsk.trim() || 'Image'
+        merged.rootKey = client.state.messages.find(message => message.role === 'user' && !message.kind)?.key
       }
-      this.state.entries.push(entry)
+      this.state.entries.push(merged)
     }
+    if (result.summaryCache === true) this.state.summaryCache = true
+    if (result.summaryPending !== undefined) this.followSummaries(result.summaryPending === true)
     this.state.entries.sort((a, b) => a.order - b.order)
   }
   async recoverMapping() {
@@ -260,12 +393,15 @@ export class AgentChannel {
     const generation = this.generation, opening = ++this.opening
     try {
       if (!this.state.entries.some(entry => entry.id === id)) {
-        const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean }>(`${this.path()}&id=${encodeURIComponent(id)}`)
+        const result = await this.api.request<Metadata>(`${this.path()}&id=${encodeURIComponent(id)}`)
         if (!this.current(generation) || opening !== this.opening) return
-        if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length !== 1 || result.hasMore !== false) throw new Error('This chat is not available in this Agent channel.')
-        const entry = reference(result.entries[0])
+        const entries = this.metadataEntries(result)
+        if (entries.length !== 1 || result.hasMore !== false) throw new Error('This chat is not available in this Agent channel.')
+        const entry = entries[0]!
         if (entry.id !== id) throw new Error('Agent reference lookup returned a different chat.')
-        this.state.entries.push(entry); this.state.entries.sort((a, b) => a.order - b.order)
+        this.state.entries.push(this.mergeEntry(entry)); this.state.entries.sort((a, b) => a.order - b.order)
+        if (result.summaryCache === true) this.state.summaryCache = true
+        this.followSummaries(result.summaryPending === true)
       }
       this.state.selected = id
       const existing = this.state.threads.get(id)
@@ -320,6 +456,13 @@ export class AgentChannel {
       const observed = this.state.threads.get(id)!.state.messages.flatMap(message => message.rowId === undefined ? [] : [message.rowId])
       this.replyBaselines.set(id, Math.max(this.replyBaselines.get(id) || 0, ...observed))
       this.acknowledgements.set(id, (this.acknowledgements.get(id) || 0) + 1)
+      if (this.state.summaryCache) {
+        this.pendingReplies.delete(id)
+        const watermark = Math.max(this.readWatermarks.get(id) || 0, entry.readThrough || 0, entry.latestReplyId || 0, ...observed.filter(id => Number.isSafeInteger(id) && id >= 0))
+        entry.readThrough = watermark
+        this.readWatermarks.set(id, watermark)
+        void this.persistRead(id)
+      }
     }
   }
   close() { this.reading = ''; this.state.selected = ''; this.opening++ }
@@ -327,6 +470,7 @@ export class AgentChannel {
     return { reading: this.isReading(id), acknowledgement: this.acknowledgements.get(id) }
   }
   preview(id: string, refresh = false): Promise<void> {
+    if (this.state.summaryCache) return refresh ? this.queueCacheRefresh(id) : Promise.resolve()
     return this.queuePreview(id, refresh, this.readingObservation(id))
   }
   private queuePreview(id: string, refresh: boolean, observation: ReadingObservation): Promise<void> {
@@ -392,6 +536,9 @@ export class AgentChannel {
     clients.forEach(client => client?.dispose())
     Object.assign(this.state, agentChannelState())
     this.previews.splice(0).forEach(row => row.resolve())
+    clearTimeout(this.summaryTimer); this.summaryTimer = undefined; this.summaryPolls = 0
+    this.cacheRefreshes.forEach(waiting => waiting.forEach(resolve => resolve())); this.cacheRefreshes.clear(); this.refreshingCache = false
+    this.pendingReplies.clear(); this.readWatermarks.clear(); this.persistedReads.clear(); this.writingReads.clear()
     this.reading = ''; this.acknowledgements.clear(); this.replyBaselines.clear(); this.drafts.clear(); this.previewing.clear(); this.invalidatedPreviews.clear(); this.checkingMembership.clear(); this.key = ''
   }
 }

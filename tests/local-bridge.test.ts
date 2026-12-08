@@ -39,6 +39,10 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
   let transientRefreshFailure = false
   let pauseIdentity: (() => Promise<void>) | undefined
   let pauseRefresh: (() => Promise<void>) | undefined
+  let pauseMetadata: (() => Promise<void>) | undefined
+  let agentFailure = false
+  let agentTitle = 'Cached title'
+  let agentRows = [{ id: 1, role: 'user', content: 'PRIVATE ROOT' }, { id: 2, role: 'assistant', content: 'PRIVATE ANSWER' }]
   let refreshedExpiry = false
   const records: Array<{ path: string; authorization?: string; cookie?: string }> = []
   const upstreamServer = createServer(async (request, response) => {
@@ -90,6 +94,16 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     if (url.pathname === '/api/sessions/test/mutation-snapshot' && request.method === 'GET') {
       expect(url.searchParams.get('profile')).toBe('work')
       return send({ session_id: 'test', exists: true, runtime_revision: 17, runtime_generation: 2 })
+    }
+    if (/^\/api\/sessions\/cached(?:-\d+)?$/.test(url.pathname) && request.method === 'GET') {
+      if (pauseMetadata) await pauseMetadata()
+      return send({ id: url.pathname.split('/').at(-1), profile: url.searchParams.get('profile'), title: agentTitle, last_active: 1700000000, message_count: 900 }, agentFailure ? 503 : 200)
+    }
+    if (/^\/api\/sessions\/cached(?:-\d+)?\/messages$/.test(url.pathname)) {
+      expect(url.searchParams.get('order')).toBe('latest')
+      expect(url.searchParams.get('limit')).toBe('500')
+      expect(url.searchParams.get('inline_images')).toBe('false')
+      return send({ session_id: url.pathname.split('/').at(-2), profile: url.searchParams.get('profile'), messages: agentRows, pagination: { offset: 0, limit: 500, returned: agentRows.length } })
     }
     if (url.pathname === '/api/sessions/test' && request.method === 'GET') return send({ id: 'test', title: 'Pinned chat', profile: url.searchParams.get('profile') })
     if (url.pathname === '/api/sessions/search') return send({ results: [{ id: 'old', title: 'Older chat' }] })
@@ -165,13 +179,15 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
   return {
     principal: (id: string) => { principal = id },
     origin, login, beginLogin, records, get bridge() { return bridge }, request, publicOrigin,
-    pause: (route: 'identity' | 'refresh') => {
+    agent: (title: string, rows = agentRows, failure = false) => { agentTitle = title; agentRows = rows; agentFailure = failure },
+    pause: (route: 'identity' | 'refresh' | 'metadata') => {
       let release!: () => void
       let notify!: () => void
       const waiting = new Promise<void>(resolve => { release = resolve })
       const started = new Promise<void>(resolve => { notify = resolve })
       const wait = () => { notify(); return waiting }
       if (route === 'identity') pauseIdentity = wait
+      else if (route === 'metadata') pauseMetadata = wait
       else pauseRefresh = wait
       return { started, release }
     },
@@ -188,6 +204,121 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it('serves authenticated snapshots while refresh is deferred and persists read-ahead across devices and restart', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (suffix = '', token = cookie) => (await test.request(path + suffix, { headers: { Cookie: token } })).json()
+    const { scope } = await get()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, ...body }) })
+    const added = await post({ id: 'cached' })
+    expect(added.status).toBe(200)
+    expect(await added.json()).toMatchObject({ summaryCache: true, entry: { readThrough: 0, cachedAt: 0 } })
+    const pause = test.pause('metadata')
+    try {
+      const snapshot = await get()
+      expect(snapshot).toMatchObject({ summaryCache: true, summaryPending: true })
+      await pause.started
+      const membership = await get('&id=cached')
+      expect(membership.entries[0]).not.toHaveProperty('title')
+      expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(2)
+      expect((await post({ action: 'read', id: 'cached', readThrough: 20 })).status).toBe(200)
+    } finally { pause.release() }
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Cached title', updated: 1700000000000, replyCount: 1, latestReplyId: 2, readThrough: 20, unread: false }))
+    const second = await test.login()
+    expect((await get('', second.cookie)).entries[0].readThrough).toBe(20)
+    test.restart()
+    const next = await test.login()
+    expect((await get('', next.cookie)).entries[0]).toMatchObject({ title: 'Cached title', readThrough: 20 })
+    expect((await test.request(path, { method: 'POST', headers: { Cookie: next.cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids: ['cached'] }) })).status).toBe(200)
+  })
+
+  it('retains stale summaries on failure, backs off automatic work, and forces refresh without transcripts', async () => {
+    let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, ...body }) })
+    await post({ id: 'cached' }); await get()
+    await vi.waitFor(async () => expect((await get()).entries[0].title).toBe('Cached title'))
+    const calls = test.records.filter(row => row.path === '/api/sessions/cached').length
+    expect((await get()).summaryPending).toBe(false)
+    expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(calls)
+    test.agent('Do not replace cached title', undefined, true); now += 15_001
+    const blocked = test.pause('metadata')
+    try {
+      const warm = await get()
+      expect(warm).toMatchObject({ summaryPending: true, entries: [expect.objectContaining({ title: 'Cached title', replyCount: 1 })] })
+      await blocked.started
+    } finally { blocked.release() }
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Cached title', unavailable: true }))
+    const failures = test.records.filter(row => row.path === '/api/sessions/cached').length
+    await get(); await get()
+    expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(failures)
+    test.agent('Recovered title')
+    expect((await (await post({ action: 'refresh', ids: ['cached'] })).json()).summaryPending).toBe(true)
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Recovered title', unavailable: false }))
+    for (const body of [{ action: 'refresh', ids: ['missing'] }, { action: 'read', id: 'missing', readThrough: 1 }]) expect((await post(body)).status).toBe(404)
+    for (const body of [{ action: 'refresh', ids: Array(41).fill('cached') }, { action: 'read', id: 'cached', readThrough: -1 }, { action: 'read', id: 'cached', readThrough: 1.5 }]) expect((await post(body)).status).toBe(400)
+    const { readFileSync } = await import('node:fs')
+    expect(readFileSync(db).toString()).not.toMatch(/PRIVATE ROOT|PRIVATE ANSWER|access-1|refresh-1/)
+  })
+
+  it.each(['logout', 'dispose'] as const)('fences late background writes after %s', async mode => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (token = cookie) => (await test.request(path, { headers: { Cookie: token } })).json()
+    const { scope } = await get()
+    await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: 'cached' }) })
+    const pause = test.pause('metadata')
+    await get(); await pause.started
+    if (mode === 'logout') await test.request('/auth/logout', { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, redirect: 'manual' })
+    else test.bridge.dispose()
+    pause.release()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    expect(store.get(agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' }), 'work', 'cached')).toMatchObject({ cachedAt: 0, unavailable: false })
+    store.close()
+  })
+
+  it('coalesces jobs across clients and limits background session reads to two', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const first = await test.login(), second = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (cookie = first.cookie) => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    for (let index = 0; index < 4; index++) await test.request(path, { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: `cached-${index}` }) })
+    const pause = test.pause('metadata')
+    try {
+      await get(); await pause.started
+      await get(second.cookie); await get()
+      expect(test.records.filter(row => /^\/api\/sessions\/cached-\d+$/.test(row.path))).toHaveLength(6)
+    } finally { pause.release() }
+    await vi.waitFor(async () => expect((await get()).entries.every((entry: { cachedAt: number }) => entry.cachedAt > 0)).toBe(true))
+  })
+
+  it('accepts forty maximum-length member IDs in one bounded refresh request', async () => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const { scope } = await (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    const owner = agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' })
+    const ids = Array.from({ length: 40 }, (_, i) => `${i}`.padEnd(256, 'x'))
+    ids.forEach(id => store.add(owner, 'work', id)); store.close()
+    const response = await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids }) })
+    expect(response.status).toBe(200)
+    expect((await response.json()).entries).toHaveLength(40)
+  })
+
   it('rejects a stale Agent write scope before it can create membership for a replacement principal', async () => {
     const test = await fixture(undefined, { agentDb: sessionDatabase() })
     const { cookie } = await test.login()

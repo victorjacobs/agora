@@ -92,17 +92,24 @@ parameters, so older members are excluded without loading the whole feed or any
 transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
 lookup failures leave chats accessible with an explicit retry warning.
 
-The feed shows only the original ask and an inset thread link, not assistant
-answer excerpts. Background replies give that link a Slack-style unread dot and
+The feed shows the in-memory fresh ask or cached Hermes thread title and an inset
+thread link, not assistant-answer excerpts. Warm server snapshots include titles,
+timestamps, proven reply totals and unread metadata, so loading the feed does not
+fetch each chat's transcript. Stale/missing metadata refreshes in a bounded,
+coalesced server queue without blocking cached snapshots. Only title/scalar summary
+fields and durable row/read IDs are stored; message content is discarded.
+Background replies give that link a Slack-style unread dot and
 bold weight; the thread shows a thin New divider before its first observed unread assistant
 turn. A thread is acknowledged only while Agent is visible, the document is
 foregrounded, its controller is ready, and the reader follows the latest messages.
 Closing it, switching workspaces or scrolling up does not acknowledge new replies.
-Unread state is memory-only and scope-owned: no browser/server read receipts or
-cross-device read synchronization; reload establishes a fresh history baseline.
-Markers use durable assistant row IDs in the existing bounded latest-eight-row
-preview. Missing IDs do not invent boundaries; a long unseen gap can mark only
-the earliest unread reply still observed in that window.
+Read watermarks persist in the existing principal/endpoint/profile-scoped
+application database and are shared across reloads/devices. They only advance;
+older requests cannot acknowledge a reply that appeared afterward. Current thread
+history can acknowledge a durable row ahead of a slow summary refresh. Cached
+metadata still requires a verified authenticated request, and logout/scope changes
+discard queued client work. Older bridges retain session-local read state and the
+bounded latest-eight-row preview fallback. Missing IDs do not invent boundaries.
 Exact reply totals count visible user/assistant turns after the
 root (including followups/steers), excluding tools, reasoning-only turns and
 system notices. Partial histories show `Replies` without an invented total.
@@ -110,8 +117,9 @@ The chronological feed opens at its newest ask, including already-loaded mounts.
 It follows content and viewport resizing while at the bottom, so lazy ask previews
 cannot leave the newest content below the viewport. Scrolling up suspends following;
 hidden/inactive feed geometry does not overwrite that reading choice.
-Original asks are cached from accepted submissions or the oldest stored row,
-never replaced by a later followup from a partial history window. Actual chat
+Original asks remain in memory from accepted submissions or a legacy oldest-row
+preview, never persisted under the guise of a title or replaced by a later
+followup from a partial history window. Actual chat
 turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
 
 Opening a thread retains known feed counts/roster status and the thread header's

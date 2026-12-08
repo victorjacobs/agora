@@ -119,13 +119,17 @@ classic **Chat** navigation remain available. Followups, Stop and input
 requests stay bound to that chat. Desktop side threads and mobile full-screen
 threads reuse the rich chat surface and existing sidebar. The Node bridge and
 verified stable scope are required; missing scope or unsupported installations
-fall back to classic chat without reclassifying history. Minimal durable
-principal/endpoint/profile-scoped reference/order metadata is an explicitly
-owner-approved storage exception, separate from disposable authentication data;
-no transcript duplication, durable read tracking, source/title hacks or For later/save
-feature. Unread replies use session-local dots and bold reply links, with a New
-divider in the thread. Only the visible thread following the latest messages is
-marked read; reload or a scope change resets this transient state.
+fall back to classic chat without reclassifying history. Durable
+principal/endpoint/profile-scoped metadata includes reference/order, cached Hermes
+titles and timestamps, proven reply counts, and monotonic read watermarks. This
+owner-approved storage exception is separate from disposable authentication data;
+no prompts, responses, tools or transcript copies are stored. Cached feed rows
+render without loading each chat's messages, then refresh in the background.
+Unread replies use dots and bold reply links, with a New divider in the thread.
+Only the visible thread following the latest messages is marked read; read state
+survives reloads and is shared by devices in that same authenticated scope.
+Hermes titles are cached, never rewritten to classify chats. For later/save stays
+out of scope. Older bridges retain the bounded preview/session-local fallback.
 See [contracts, lifecycle and evidence](experimental-agent-view.md).
 
 ## Deferred

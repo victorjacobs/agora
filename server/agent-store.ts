@@ -22,7 +22,16 @@ export function agentOwner(endpoint: string, value: unknown): string {
   return createHash('sha256').update(JSON.stringify([endpoint, agentPrincipal(value)])).digest('hex')
 }
 
-export interface AgentReference { id: string; order: number; created: number }
+export interface AgentReference { id: string; order: number; created: number; title?: string; updated?: number; replyCount: number | null; latestReplyId: number; readThrough: number; unread: boolean; unreadKey?: string; cachedAt: number; unavailable: boolean }
+export interface AgentSummary { title?: string; updated?: number; replyCount: number | null; latestReplyId: number; assistantIds: number[]; cachedAt: number }
+function reference(row: Record<string, unknown>): AgentReference {
+  const latestReplyId = Number(row.latest_reply_id), readThrough = Number(row.read_through)
+  return { id: String(row.stored_id), order: Number(row.sequence), created: Number(row.created),
+    ...(typeof row.title === 'string' ? { title: row.title } : {}), ...(row.updated == null ? {} : { updated: Number(row.updated) }),
+    replyCount: row.reply_count == null ? null : Number(row.reply_count), latestReplyId, readThrough,
+    unread: latestReplyId > readThrough, ...(Number(row.unread_id) > readThrough ? { unreadKey: `row-${row.unread_id}` } : {}),
+    cachedAt: Number(row.cached_at), unavailable: Boolean(row.unavailable) }
+}
 export class AgentStore {
   private database: DatabaseSync
   constructor(path: string) {
@@ -36,19 +45,37 @@ export class AgentStore {
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
         stored_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(owner, profile, stored_id)
       ) STRICT;`)
+    const columns = new Set(this.database.prepare('PRAGMA table_info(agent_references)').all().map(row => row.name))
+    const additions: Record<string, string> = { title: 'TEXT', updated: 'INTEGER', reply_count: 'INTEGER', latest_reply_id: 'INTEGER NOT NULL DEFAULT 0', read_through: 'INTEGER NOT NULL DEFAULT 0', unread_id: 'INTEGER NOT NULL DEFAULT 0', cached_at: 'INTEGER NOT NULL DEFAULT 0', unavailable: 'INTEGER NOT NULL DEFAULT 0', baseline_pending: 'INTEGER NOT NULL DEFAULT 1' }
+    for (const [name, definition] of Object.entries(additions)) if (!columns.has(name)) this.database.exec(`ALTER TABLE agent_references ADD COLUMN ${name} ${definition}`)
   }
   add(owner: string, profile: string, id: string) {
-    this.database.prepare('INSERT OR IGNORE INTO agent_references (owner, profile, stored_id, created) VALUES (?, ?, ?, ?)').run(owner, profile, id, Date.now())
-    const row = this.database.prepare('SELECT sequence, stored_id, created FROM agent_references WHERE owner = ? AND profile = ? AND stored_id = ?').get(owner, profile, id)!
-    return { id: String(row.stored_id), order: Number(row.sequence), created: Number(row.created) }
+    this.database.prepare('INSERT OR IGNORE INTO agent_references (owner, profile, stored_id, created, baseline_pending) VALUES (?, ?, ?, ?, 0)').run(owner, profile, id, Date.now())
+    return this.get(owner, profile, id)!
   }
   get(owner: string, profile: string, id: string): AgentReference | undefined {
-    const row = this.database.prepare('SELECT sequence, stored_id, created FROM agent_references WHERE owner = ? AND profile = ? AND stored_id = ?').get(owner, profile, id)
-    return row ? { id: String(row.stored_id), order: Number(row.sequence), created: Number(row.created) } : undefined
+    const row = this.database.prepare('SELECT * FROM agent_references WHERE owner = ? AND profile = ? AND stored_id = ?').get(owner, profile, id)
+    return row ? reference(row) : undefined
   }
   list(owner: string, profile: string, before: number) {
-    const rows = this.database.prepare('SELECT sequence, stored_id, created FROM agent_references WHERE owner = ? AND profile = ? AND (? = 0 OR sequence < ?) ORDER BY sequence DESC LIMIT 41').all(owner, profile, before, before)
-    return { entries: rows.slice(0, 40).reverse().map(row => ({ id: String(row.stored_id), order: Number(row.sequence), created: Number(row.created) })), hasMore: rows.length > 40 }
+    const rows = this.database.prepare('SELECT * FROM agent_references WHERE owner = ? AND profile = ? AND (? = 0 OR sequence < ?) ORDER BY sequence DESC LIMIT 41').all(owner, profile, before, before)
+    return { entries: rows.slice(0, 40).reverse().map(reference), hasMore: rows.length > 40 }
+  }
+  markRead(owner: string, profile: string, id: string, readThrough: number) {
+    if (!Number.isSafeInteger(readThrough) || readThrough < 0) throw new Error('Invalid read watermark.')
+    this.database.prepare('UPDATE agent_references SET read_through = MAX(read_through, ?) WHERE owner = ? AND profile = ? AND stored_id = ?').run(readThrough, owner, profile, id)
+    return this.get(owner, profile, id)
+  }
+  saveSummary(owner: string, profile: string, id: string, summary: AgentSummary) {
+    const row = this.database.prepare('SELECT baseline_pending FROM agent_references WHERE owner = ? AND profile = ? AND stored_id = ?').get(owner, profile, id)
+    if (!row) return
+    if (row.baseline_pending) this.markRead(owner, profile, id, summary.latestReplyId)
+    const entry = this.get(owner, profile, id)!
+    const unreadId = Math.min(...summary.assistantIds.filter(value => value > entry.readThrough), ...(entry.unreadKey ? [Number(entry.unreadKey.slice(4))] : []))
+    this.database.prepare(`UPDATE agent_references SET title = COALESCE(?, title), updated = COALESCE(?, updated), reply_count = ?, latest_reply_id = MAX(latest_reply_id, ?), unread_id = ?, cached_at = ?, unavailable = 0, baseline_pending = 0 WHERE owner = ? AND profile = ? AND stored_id = ?`).run(summary.title?.slice(0, 512) ?? null, summary.updated ?? null, summary.replyCount, summary.latestReplyId, Number.isFinite(unreadId) ? unreadId : 0, summary.cachedAt, owner, profile, id)
+  }
+  unavailable(owner: string, profile: string, id: string) {
+    this.database.prepare('UPDATE agent_references SET unavailable = 1 WHERE owner = ? AND profile = ? AND stored_id = ?').run(owner, profile, id)
   }
   close() { this.database.close() }
 }

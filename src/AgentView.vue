@@ -33,7 +33,7 @@ function observe() {
   feed.value?.querySelectorAll<HTMLElement>('[data-agent-id]').forEach(element => observer?.observe(element))
 }
 function client(entry: AgentEntry) { return props.state.threads.get(entry.id) }
-function ask(entry: AgentEntry) { return entry.ask ?? 'Loading chat…' }
+function ask(entry: AgentEntry) { return entry.ask ?? entry.title ?? (props.state.summaryCache ? 'Chat' : 'Loading chat…') }
 function replies(entry: AgentEntry) {
   const count = agentReplyCount(entry, client(entry)?.state)
   return count === undefined ? 'Replies' : count === 0 ? 'Reply' : count === 1 ? '1 reply' : `${count} replies`
@@ -68,7 +68,7 @@ onMounted(() => {
   timer = setInterval(() => {
     props.channel.trim()
     if (props.active && document.visibilityState === 'visible') void props.channel.refresh().then(() => {
-      if (props.active && !props.state.error) for (const id of visible) void props.channel.preview(id, true)
+      if (props.active && !props.state.error && !props.state.summaryCache) for (const id of visible) void props.channel.preview(id, true)
     })
   }, 15000)
 })
@@ -95,7 +95,7 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
             <article class="agent-ask" :class="{ selected: state.selected === entry.id }" :data-agent-id="entry.id">
               <p class="agent-question"><span class="agent-byline"><time :datetime="new Date(entry.created).toISOString()">{{ new Date(entry.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) }}</time><strong>{{ userName }}</strong></span> <span>{{ ask(entry) }}</span></p>
               <p v-if="entry.error" class="muted" role="status">{{ entry.error }} <button class="text-button" @click="channel.preview(entry.id)">Retry</button></p>
-              <div class="agent-ask-actions"><button class="text-button" :class="{ 'has-unread': entry.unread }" :aria-label="`Open thread: ${replies(entry)}${entry.unread ? ', unread replies' : ''}`" @click="channel.open(entry.id)"><span v-if="entry.unread" class="unread-reply" role="img" aria-label="Unread replies"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>{{ replies(entry) }}</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
+              <div class="agent-ask-actions"><button class="text-button" :class="{ 'has-unread': entry.unread }" :title="entry.updated === undefined ? undefined : `Updated ${new Date(entry.updated).toLocaleString()}`" :aria-label="`Open thread: ${replies(entry)}${entry.unread ? ', unread replies' : ''}`" @click="channel.open(entry.id)"><span v-if="entry.unread" class="unread-reply" role="img" aria-label="Unread replies"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg>{{ replies(entry) }}</button><span v-if="status(entry)" class="muted" role="status"><span v-if="status(entry) === 'Running'" class="session-indicator" aria-hidden="true"></span>{{ status(entry) }}</span></div>
             </article>
           </template>
         </div>

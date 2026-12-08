@@ -1,11 +1,253 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AgentChannel, agentChannelState } from '../src/hermes/agent-channel'
+import { AgentChannel, agentChannelState, agentReplyCount } from '../src/hermes/agent-channel'
 import { ChatClient, initialState } from '../src/hermes/chat'
 import { HermesApi } from '../src/hermes/api'
 import { deferred } from './helpers/deferred'
 
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
+const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
+const snapshot = (entries: unknown[] = [summary()], extra = {}) => ({ scope, principal: 'alice', profile: 'work', entries, hasMore: false, summaryCache: true, summaryPending: false, ...extra })
+it('consumes persisted warm metadata without transcript reads and uses exact cached counts for partial threads', async () => {
+  const { channel, state, api } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.refresh()
+  await channel.preview('existing')
+  expect(state).toHaveProperty('summaryCache', true)
+  expect(state.entries[0]).toMatchObject(summary())
+  expect(state.entries[0]).not.toHaveProperty('ask')
+  expect(api.request).toHaveBeenCalledTimes(1)
+  const thread = initialState(); thread.connection = 'ready'; thread.selected = 'existing'; thread.hasOlder = true
+  expect(agentReplyCount(state.entries[0]!, thread)).toBe(7)
+  thread.hasOlder = false; thread.messages = [{ key: 'row-1', role: 'user', text: 'Root' }, { key: 'row-2', role: 'assistant', text: 'Answer' }]
+  expect(agentReplyCount(state.entries[0]!, thread)).toBe(1)
+  vi.mocked(api.request).mockResolvedValue(snapshot([summary({ replyCount: null })]))
+  await channel.refresh()
+  expect(agentReplyCount(state.entries[0]!)).toBeUndefined()
+})
 const channels: AgentChannel[] = []
+it('persists actual durable read watermarks and fences stale snapshots and acknowledgements from newer unread replies', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing')
+  const owner = clients.at(-1)!; owner.state.selected = 'existing'
+  owner.state.messages = [{ key: 'row-15', rowId: 15, role: 'assistant', text: 'Seen ahead of cache' }]
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST' ? pending.promise : snapshot())
+  channel.setReading('existing'); channel.setReading('existing')
+  await vi.waitFor(() => expect(api.request).toHaveBeenCalledWith(expect.any(String), { method: 'POST', body: JSON.stringify({ scope, action: 'read', id: 'existing', readThrough: 15 }) }))
+  channel.close()
+  await channel.refresh()
+  expect(state.entries[0]).toMatchObject({ readThrough: 15, unread: false })
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST' ? pending.promise : snapshot([summary({ cachedAt: 200, latestReplyId: 20, unreadKey: 'row-20' })]))
+  await channel.refresh()
+  pending.resolve({ ...snapshot(), entry: summary({ readThrough: 15, unread: false, unreadKey: undefined }) })
+  await vi.waitFor(() => expect(state.entries[0]!.readThrough).toBe(15))
+  await Promise.resolve(); await Promise.resolve()
+  expect(state.entries[0]).toMatchObject({ latestReplyId: 20, unread: true, unreadKey: 'row-20' })
+  expect(vi.mocked(api.request).mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+})
+it('batches cache-mode completion refreshes and follows pending summaries with bounded coalesced polling', async () => {
+  vi.useFakeTimers()
+  try {
+    const { channel, state, api } = fixture()
+    const rows = [summary(), summary({ id: 'second', order: 2 })]
+    vi.mocked(api.request).mockResolvedValue(snapshot(rows))
+    await channel.refresh()
+    vi.mocked(api.request).mockClear().mockImplementation(async (_path, options) => snapshot(rows, { summaryPending: true }))
+    await Promise.all([channel.preview('existing', true), channel.preview('second', true), channel.preview('existing', true)])
+    const posts = vi.mocked(api.request).mock.calls.filter(([, options]) => options?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(String(posts[0]![1]!.body))).toEqual({ scope, action: 'refresh', ids: ['existing', 'second'] })
+    expect(api.request).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(api.request).mock.calls.every(([path]) => !path.includes('/messages'))).toBe(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.request).toHaveBeenCalledTimes(22)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(state.entries[0]!.title).toBe('Cached title')
+  } finally { vi.useRealTimers() }
+})
+it('acknowledges newly cached replies while the owning thread remains visibly read', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing')
+  clients.at(-1)!.state.selected = 'existing'
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    if (options?.method === 'POST') {
+      const body = JSON.parse(String(options.body))
+      return { ...snapshot(), entry: summary({ latestReplyId: body.readThrough, readThrough: body.readThrough, unread: false, cachedAt: body.readThrough }) }
+    }
+    return snapshot([summary({ cachedAt: 200, latestReplyId: 20, unreadKey: 'row-20' })])
+  })
+  channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toBe(''))
+  await channel.refresh()
+  await vi.waitFor(() => expect(state.entries[0]!.readThrough).toBe(20))
+  expect(state.entries[0]!.unread).toBe(false)
+  await vi.waitFor(() => expect(api.request).toHaveBeenCalledWith(expect.any(String), { method: 'POST', body: JSON.stringify({ scope, action: 'read', id: 'existing', readThrough: 20 }) }))
+})
+it('keeps a new completion unread through a stale cache refresh and an old read receipt', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing')
+  const owner = clients.at(-1)!; owner.state.selected = 'existing'
+  const receipt = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    return body?.action === 'read' ? receipt.promise : snapshot([summary({ unread: false, readThrough: 10, unreadKey: undefined })])
+  })
+  channel.setReading('existing')
+  await Promise.resolve(); channel.close()
+  owner.onReply({ id: 'existing', profile: 'work' })
+  await channel.preview('existing', true)
+  receipt.resolve({ ...snapshot(), entry: summary({ readThrough: 10, unread: false, unreadKey: undefined }) })
+  await Promise.resolve(); await Promise.resolve()
+  expect(state.entries[0]!.unread).toBe(true)
+  vi.mocked(api.request).mockResolvedValue(snapshot([summary({ latestReplyId: 20, cachedAt: 200, unreadKey: 'row-20' })]))
+  await channel.refresh()
+  expect(state.entries[0]).toMatchObject({ unread: true, unreadKey: 'row-20' })
+})
+it('consumes summaries from deep-link lookups and accepted mapping responses', async () => {
+  const { channel, state, api } = fixture()
+  await channel.enable()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.open('existing')
+  expect(state.entries[0]!.title).toBe('Cached title')
+  expect(state.summaryCache).toBe(true)
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST' ? { ...snapshot(), entry: summary({ id: 'stored-2', order: 2 }) } : snapshot())
+  state.root!.state.draft = 'Fresh ask stays local'
+  await channel.launch()
+  expect(state.entries.find(entry => entry.id === 'stored-2')).toMatchObject({ title: 'Cached title', ask: 'Fresh ask stays local', replyCount: 7 })
+})
+it('accepts pending cache entries without an acquired title or timestamp and persists their watermark', async () => {
+  const { channel, state, api, clients } = fixture()
+  const { title: _title, updated: _updated, ...pending } = summary({ replyCount: null, cachedAt: 0 })
+  vi.mocked(api.request).mockResolvedValue(snapshot([pending]))
+  await channel.enable()
+  expect(state.summaryCache).toBe(true)
+  expect(state.entries[0]).toMatchObject({ cachedAt: 0, latestReplyId: 10, unread: true })
+  await channel.open('existing'); clients.at(-1)!.state.selected = 'existing'
+  vi.mocked(api.request).mockResolvedValue({ ...snapshot(), entry: { ...pending, readThrough: 10, unread: false } })
+  channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toBe(''))
+})
+it('keeps failed read persistence retryable without losing cached metadata or leaking rejections', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing'); clients.at(-1)!.state.selected = 'existing'
+  vi.mocked(api.request).mockClear().mockRejectedValue(new Error('Offline'))
+  channel.setReading('existing'); channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toMatch(/not saved/i))
+  expect(api.request).toHaveBeenCalledTimes(1)
+  expect(state.entries[0]).toMatchObject({ title: 'Cached title', readThrough: 10, unread: false })
+  vi.mocked(api.request).mockResolvedValue({ ...snapshot(), entry: summary({ readThrough: 10, unread: false, unreadKey: undefined }) })
+  channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toBe(''))
+  expect(api.request).toHaveBeenCalledTimes(2)
+})
+it('settles a read receipt before the server has acquired its first summary without repeated writes', async () => {
+  const { channel, state, api, clients } = fixture()
+  const entry = { id: 'existing', order: 1, created: 1, latestReplyId: 0, readThrough: 0, unread: false }
+  vi.mocked(api.request).mockResolvedValue(snapshot([entry]))
+  await channel.enable(); await channel.open('existing')
+  const owner = clients.at(-1)!
+  owner.state.selected = 'existing'
+  owner.state.messages = [{ key: 'row-2', rowId: 2, role: 'assistant', text: 'Seen before cache hydration' }]
+  vi.mocked(api.request).mockClear().mockResolvedValue({ ...snapshot(), entry: { ...entry, readThrough: 2 } })
+  try {
+    channel.setReading('existing')
+    for (let turn = 0; turn < 16; turn++) await Promise.resolve()
+    expect(api.request).toHaveBeenCalledTimes(1)
+    expect(state.entries[0]!.readThrough).toBe(2)
+  } finally { channel.dispose() }
+})
+it.each(['dispatch', 'settlement'])('fences persisted read %s across a scope replacement', async phase => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing'); clients.at(-1)!.state.selected = 'existing'
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockClear().mockReturnValue(pending.promise)
+  channel.setReading('existing')
+  if (phase === 'settlement') await Promise.resolve()
+  channel.scope('https://hermes.test', 'bob', 'work')
+  pending.resolve({ ...snapshot(), entry: summary({ readThrough: 10, unread: false }) })
+  await Promise.resolve(); await Promise.resolve()
+  expect(state.entries).toEqual([])
+  expect(state.summaryCache).toBe(false)
+  expect(api.request).toHaveBeenCalledTimes(phase === 'dispatch' ? 0 : 1)
+})
+it('loads persisted read and unread states after controller replacement without history replay', async () => {
+  const first = fixture()
+  vi.mocked(first.api.request).mockResolvedValue(snapshot())
+  await first.channel.refresh()
+  expect(first.state.entries[0]!.unread).toBe(true)
+  first.channel.dispose()
+  const next = fixture()
+  vi.mocked(next.api.request).mockResolvedValue(snapshot([summary({ readThrough: 10, unread: false, unreadKey: undefined })]))
+  await next.channel.refresh(); await next.channel.preview('existing')
+  expect(next.state.entries[0]).toMatchObject({ readThrough: 10, unread: false, title: 'Cached title' })
+  expect(next.api.request).toHaveBeenCalledTimes(1)
+})
+it.each([{ title: 'x'.repeat(513) }, { replyCount: -1 }, { replyCount: '7' }, { updated: NaN }, { latestReplyId: -1 }, { readThrough: 1.5 }, { unread: 'true' }, { unreadKey: 'row--2' }, { cachedAt: -1 }])('rejects invalid summary fields %j without discarding the last good cache', async invalid => {
+  const { channel, state, api } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.refresh()
+  vi.mocked(api.request).mockResolvedValue(snapshot([summary(invalid)]))
+  await channel.refresh()
+  expect(state.entries[0]).toMatchObject(summary())
+  expect(state.error).toMatch(/invalid/i)
+})
+it.each(['complete', 'failure', 'scope', 'dispose'])('stops pending-summary polling after %s', async reason => {
+  vi.useFakeTimers()
+  try {
+    const { channel, state, api } = fixture()
+    vi.mocked(api.request).mockResolvedValue(snapshot(undefined, { summaryPending: true }))
+    await channel.refresh(); await channel.refresh()
+    expect(vi.getTimerCount()).toBe(1)
+    if (reason === 'complete') { vi.mocked(api.request).mockResolvedValue(snapshot()); await channel.refresh() }
+    if (reason === 'failure') vi.mocked(api.request).mockRejectedValue(new Error('Offline'))
+    if (reason === 'scope') channel.scope('https://hermes.test', 'bob', 'work')
+    if (reason === 'dispose') channel.dispose()
+    const calls = vi.mocked(api.request).mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.request).toHaveBeenCalledTimes(calls + (reason === 'failure' ? 1 : 0))
+    expect(vi.getTimerCount()).toBe(0)
+    if (reason === 'failure') expect(state.entries[0]!.title).toBe('Cached title')
+  } finally { vi.useRealTimers() }
+})
+it('does not mistake cache catch-up to an already-read durable row for a newer completion', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing')
+  const owner = clients.at(-1)!; owner.state.selected = 'existing'
+  owner.state.messages = [{ key: 'row-15', rowId: 15, role: 'assistant', text: 'Already seen' }]
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    return body?.action === 'read' ? { ...snapshot(), entry: summary({ readThrough: 15, unread: false }) } : snapshot([summary({ latestReplyId: 15, readThrough: 15, unread: false, cachedAt: 200 })])
+  })
+  channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toBe(''))
+  channel.close()
+  owner.onReply({ id: 'existing', profile: 'work' })
+  await channel.preview('existing', true)
+  expect(state.entries[0]!.unread).toBe(true)
+})
+it('persists rows observed during a followed completion before its cache refresh settles after leaving', async () => {
+  const { channel, state, api, clients } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot())
+  await channel.enable(); await channel.open('existing')
+  const owner = clients.at(-1)!; owner.state.selected = 'existing'
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    return body?.action === 'read' ? { ...snapshot(), entry: summary({ readThrough: body.readThrough, unread: false }) } : snapshot([summary({ latestReplyId: 20, cachedAt: 200, unreadKey: 'row-20' })])
+  })
+  channel.setReading('existing')
+  await vi.waitFor(() => expect(state.entries[0]!.error).toBe(''))
+  owner.state.messages = [{ key: 'row-20', rowId: 20, role: 'assistant', text: 'Seen live' }]
+  owner.onReply({ id: 'existing', profile: 'work' })
+  channel.close()
+  await channel.preview('existing', true)
+  expect(state.entries[0]).toMatchObject({ readThrough: 20, unread: false })
+})
 afterEach(() => { channels.splice(0).forEach(channel => channel.dispose()) })
 function fixture() {
   const state = agentChannelState()
