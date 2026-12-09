@@ -31,8 +31,8 @@ export function historyMessages(page: HistoryPage): Message[] {
       role: row.role,
       text,
       ...(images.length ? { images } : {}),
-      kind: row.display_kind,
-      metadata: row.display_metadata,
+      kind: row.display_kind || undefined,
+      metadata: row.display_metadata || undefined,
       name: row.tool_name || row.name,
       ...(reasoning ? { reasoning: { text: reasoning, active: false } } : {}),
     }]

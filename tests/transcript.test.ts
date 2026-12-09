@@ -215,4 +215,15 @@ describe('transcripts', () => {
     expect(recovered.map(message => message.text)).toEqual(['question', 'partial'])
     expect(restoreInflight(recovered, { session_id: 'runtime', info: {}, running: true, inflight: { user: 'question', assistant: 'partial' } })).toEqual(recovered)
   })
+
+  it.each([null, ''])('reconciles an ordinary saved prompt with wire display_kind=%j against its inflight snapshot', display_kind => {
+    const messages = historyMessages({ session_id: 'stored', pagination: { offset: 0, returned: 1, limit: 50 }, messages: [
+      { id: 1, role: 'user', content: 'Check the fixture status.', timestamp: 100, display_kind },
+    ] })
+    const snapshot = { session_id: 'runtime', info: {}, running: true, inflight: { user: 'Check the fixture status.', assistant: '' } }
+    const recovered = restoreInflight(messages, snapshot)
+    expect(conversationTurns(recovered, true).filter(turn => turn.role === 'user')).toHaveLength(1)
+    expect(recovered).toEqual(messages)
+    expect(recovered[0]).toMatchObject({ rowId: 1, timestamp: 100 })
+  })
 })

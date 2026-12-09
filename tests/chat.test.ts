@@ -287,6 +287,29 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
+  it('recovers a timestamped ordinary prompt once when history and inflight serialize absent display kinds differently', async () => {
+    const { chat, state, api, gateway } = setup('a')
+    vi.mocked(api.history).mockResolvedValue({ ...history('a'), messages: [
+      { id: 1, role: 'user', content: 'Check the fixture status.', timestamp: 100, display_kind: null, display_metadata: null },
+    ] })
+    const request = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation(async (method, params) => method === 'session.resume' ? {
+      ...snapshot('a'), running: true, inflight: { user: 'Check the fixture status.', assistant: '' },
+    } : request(method, params))
+    try {
+      await chat.start('work')
+      expect(state.messages.filter(message => message.role === 'user')).toEqual([
+        expect.objectContaining({ key: 'row-1', rowId: 1, timestamp: 100, text: 'Check the fixture status.', kind: undefined }),
+      ])
+      gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 1 })
+      gateway.onEvent({ type: 'reasoning.delta', session_id: 'runtime-a', seq: 2, payload: { text: 'Inspect the fixture.' } })
+      await Promise.resolve(); await Promise.resolve()
+      expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
+      expect(state.messages.at(-1)?.reasoning?.text).toBe('Inspect the fixture.')
+      expect(state.running).toBe(true)
+    } finally { chat.dispose() }
+  })
+
   it('discards a delayed external prompt after switching conversations', async () => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')

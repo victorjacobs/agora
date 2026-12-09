@@ -48,6 +48,10 @@ the latest saved prompt, including recalled-context removal and image references
 The comparison allows the snapshot producer's outer-whitespace trimming but keeps
 attachment identity and all durable repeated rows. This prevents a second,
 untimestamped user row from splitting one assistant turn during recovery.
+History rows serialize ordinary `display_kind`/`display_metadata` as JSON null;
+the client normalizes these to absent optional values before snapshot comparison.
+Fixtures must include this real wire shape, not only omitted fields: otherwise
+`null !== undefined` fabricates a second inflight prompt despite identical text.
 
 `tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
 historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes

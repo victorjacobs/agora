@@ -110,7 +110,7 @@ try {
         if (gate?.id === id && limit === (gate.limit ?? 50)) { gate.entered(); await gate.released }
         const available = id === 'dinner' && url.searchParams.get('include_compacted') !== 'true' ? row.messages.slice(-12) : row.messages
         const end = Math.max(0, available.length - offset)
-        const messages = (url.searchParams.get('order') === 'oldest' ? available.slice(offset, offset + limit) : available.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, timestamp: fixtureTimestamp(id, message.id) }))
+        const messages = (url.searchParams.get('order') === 'oldest' ? available.slice(offset, offset + limit) : available.slice(Math.max(0, end - limit), end)).map(message => ({ ...message, display_kind: message.display_kind ?? null, display_metadata: message.display_metadata ?? null, timestamp: fixtureTimestamp(id, message.id) }))
         if (id === 'classic') for (const message of messages) if (message.id === 1) message.content += `\n\n${recallContext}`
         result = { session_id: id, profile: 'work', messages, pagination: { returned: messages.length, offset, limit } }
       } else { errors.push(`Unexpected fixture API ${path}`); return route.abort() }
@@ -126,7 +126,7 @@ try {
           const id = call.method === 'session.create' ? `ask-${++serial}` : call.params.session_id
           if (!rows.has(id)) rows.set(id, { title: 'New chat', messages: [], running: false })
           owners.set(id, ws)
-          result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
+          result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, ...(rows.get(id).running ? { inflight: { user: rows.get(id).messages.findLast(message => message.role === 'user')?.content || '', assistant: '' } } : {}), open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
         } else if (call.method === 'prompt.submit') {
           const id = call.params.session_id.replace('runtime-', ''), row = rows.get(id)
           assert.equal(call.params.profile, 'work'); assert.ok(row)
@@ -254,6 +254,11 @@ try {
   await legacyPage.locator('#agent-reply').waitFor({ state: 'visible' })
   await legacyPage.locator('.agent-thread').getByText('Three worth revisiting:', { exact: false }).waitFor()
   await legacy.close()
+  await page.goto(`${origin}/?view=agent&thread=backup`)
+  await page.locator('#agent-reply').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.agent-thread .message.user').count(), 1, 'Recovered ordinary prompt with null display_kind appears once')
+  assert.equal(await page.locator('.agent-thread .message.user .message-time').count(), 1, 'The surviving prompt retains its authoritative timestamp')
+  await page.screenshot({ path: resolve(output, 'desktop-recovered-single-prompt.png') })
   await page.goto(`${origin}/?session=classic`)
   await page.getByText('The checklist is ready for review.', { exact: false }).waitFor()
   assert.ok(!(await page.locator('main > .chat-surface .transcript').textContent()).includes('FICTIONAL_RECALL_SENTINEL'), 'Saved memory context stays out of the chat')

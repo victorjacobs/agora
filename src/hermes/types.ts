@@ -45,7 +45,7 @@ export interface HistoryPage {
     timestamp?: unknown
     reasoning?: unknown; reasoning_content?: unknown; reasoning_details?: unknown; codex_reasoning_items?: unknown
     id?: number; row_id?: number; role: string; content?: unknown; text?: string; tool_calls?: unknown[]
-    display_content?: string; display_kind?: string; display_metadata?: Record<string, unknown>; name?: string; tool_name?: string
+    display_content?: string; display_kind?: string | null; display_metadata?: Record<string, unknown> | null; name?: string; tool_name?: string
   }>
   pagination: { returned: number; offset: number; limit: number }
 }
