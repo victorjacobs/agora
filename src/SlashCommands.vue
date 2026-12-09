@@ -2,7 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import type { CommandChoice } from './hermes/commands'
 
-const props = defineProps<{ draft: string; scope: string; connected: boolean; load: () => Promise<CommandChoice[]> }>()
+const props = withDefaults(defineProps<{ draft: string; scope: string; connected: boolean; idPrefix?: string; load: () => Promise<CommandChoice[]> }>(), { idPrefix: 'slash' })
+const listId = computed(() => `${props.idPrefix}-options`)
+const optionId = (index: number) => `${props.idPrefix}-option-${index}`
 const emit = defineEmits<{ select: [command: string] }>()
 const choices = ref<CommandChoice[]>([])
 const loading = ref(false)
@@ -42,14 +44,14 @@ function keydown(event: KeyboardEvent) {
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
     selected.value = (selected.value + (event.key === 'ArrowDown' ? 1 : -1) + matches.value.length) % matches.value.length
-    document.getElementById(`slash-option-${selected.value}`)?.scrollIntoView?.({ block: 'nearest' })
+    document.getElementById(optionId(selected.value))?.scrollIntoView?.({ block: 'nearest' })
     return true
   }
   if (event.key === 'Tab' || event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); choose(selected.value); return true }
   return false
 }
-const activeId = computed(() => visible.value && matches.value[selected.value] ? `slash-option-${selected.value}` : undefined)
-defineExpose({ keydown, visible, activeId })
+const activeId = computed(() => visible.value && matches.value[selected.value] ? optionId(selected.value) : undefined)
+defineExpose({ keydown, visible, activeId, listId })
 </script>
 
 <template>
@@ -58,8 +60,8 @@ defineExpose({ keydown, visible, activeId })
     <p v-else-if="loading" role="status">Loading commands…</p>
     <p v-else-if="error" role="status">{{ error }}</p>
     <template v-else>
-      <div v-if="matches.length" id="slash-options" role="listbox" aria-label="Commands">
-        <button v-for="(choice, index) in matches" :id="`slash-option-${index}`" :key="choice.name" type="button" role="option" :aria-selected="index === selected" :class="{ selected: index === selected }" @mousedown.prevent @click="choose(index)">
+      <div v-if="matches.length" :id="listId" role="listbox" aria-label="Commands">
+        <button v-for="(choice, index) in matches" :id="optionId(index)" :key="choice.name" type="button" role="option" :aria-selected="index === selected" :class="{ selected: index === selected }" @mousedown.prevent @click="choose(index)">
           <strong>{{ choice.name }}</strong><span>{{ choice.description }}</span>
         </button>
       </div>

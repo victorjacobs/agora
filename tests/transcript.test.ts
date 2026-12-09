@@ -3,6 +3,18 @@ import { conversationTimeline, conversationTurns, historyMessages, mergeHistory,
 import { anchorFinishedTasks } from '../src/hermes/tasks'
 
 describe('transcripts', () => {
+  it('excludes typed internal handoffs without hiding ordinary discussion or result disclosures', () => {
+    const messages = historyMessages({ session_id: 'stored', pagination: { returned: 4, offset: 0, limit: 50 }, messages: [
+      { id: 1, role: 'user', content: 'Explain subagent communication' },
+      { id: 2, role: 'user', content: 'Internal child handoff', display_kind: 'internal_notification' },
+      { id: 3, role: 'user', content: 'Full task result', display_kind: 'async_delegation_complete', display_metadata: { delegation_id: 'batch' } },
+      { id: 4, role: 'assistant', content: 'The result is ready.' },
+    ] })
+    expect(messages.map(message => message.rowId)).toEqual([1, 3, 4])
+    const turns = conversationTurns([...messages, { key: 'cached', role: 'user', kind: 'internal_notification', text: 'Cached handoff' }], false)
+    expect(turns.map(turn => turn.role)).toEqual(['user', 'other', 'assistant'])
+  })
+
   it.each([
     ['single context', '[ASYNC DELEGATION COMPLETE — batch]\nContext you provided: quoted notice\n--- RESULT ---\nClient-only result\nRole: leaf   Model: ?\n--- RESULT ---\nActual result omitted'],
     ['single output', '[ASYNC DELEGATION COMPLETE — batch]\nRole: leaf   Model: ?\n--- RESULT ---\nQuoted output\n--- RESULT ---\nClient-only result'],
@@ -148,6 +160,53 @@ describe('transcripts', () => {
     ] })
     expect(page.map(message => message.text)).toEqual(['actual question', 'answer'])
     expect(mergeHistory(page, page)).toHaveLength(2)
+  })
+
+  it.each(['hidden', 'internal_notification', 'async_delegation_complete', 'process_complete'])('retains the inflight %s presentation through reconnect instead of fabricating a user message', kind => {
+    const messages = [{ key: 'ask', role: 'user', text: 'Original question' }]
+    const metadata = { delegation_id: 'batch', display_text: 'Background task finished' }
+    const snapshot = { session_id: 'runtime', info: {}, running: true, inflight: {
+      user: 'Internal handoff text', assistant: 'Parent reply', display_kind: kind, display_metadata: metadata,
+    } }
+    const recovered = restoreInflight(messages, snapshot)
+    const turns = conversationTurns(recovered, true)
+    expect(turns.filter(turn => turn.role === 'user').map(turn => turn.key)).toEqual(['ask'])
+    if (kind === 'hidden' || kind === 'internal_notification') {
+      expect(recovered.some(message => message.text === 'Internal handoff text')).toBe(false)
+    } else {
+      expect(turns.find(turn => turn.role === 'other')?.blocks).toEqual([
+        { kind: 'text', key: 'inflight-user', message: expect.objectContaining({ kind, metadata, text: 'Internal handoff text' }) },
+      ])
+    }
+    expect(turns.at(-1)?.role).toBe('assistant')
+    expect(restoreInflight(recovered, snapshot)).toEqual(recovered)
+  })
+
+  it.each(['recalled context', 'outer whitespace', 'image references'])('recognizes the saved prompt through inflight %s instead of inserting another user turn', variant => {
+    const recall = '<memory-context>\n[System note: The following is recalled memory context, NOT new user input.]\nFictional recall\n</memory-context>'
+    const input = variant === 'recalled context' ? `Check the fixture.\n\n${recall}`
+      : variant === 'image references' ? 'Check the fixture.\n@image:/images/fixture.png\n[screenshot]' : '  Check the fixture.  '
+    const messages = historyMessages({ session_id: 'stored', pagination: { offset: 0, returned: 3, limit: 50 }, messages: [
+      { id: 1, role: 'user', content: input, timestamp: 100 },
+      { id: 2, role: 'assistant', content: '', reasoning: 'Inspect the fixture.', timestamp: 110 },
+      { id: 3, role: 'tool', name: 'read_file', content: 'Fixture data' },
+    ] })
+    const snapshot = { session_id: 'runtime', info: {}, running: true, inflight: { user: input.trim(), assistant: 'Checking…' } }
+    const recovered = restoreInflight(messages, snapshot)
+    expect(recovered.filter(message => message.role === 'user')).toEqual([messages[0]])
+    expect(recovered.slice(0, messages.length)).toEqual(messages)
+    expect(restoreInflight(recovered, snapshot)).toEqual(recovered)
+  })
+
+  it('does not collapse distinct durable repeated prompts or an inflight prompt with a different image', () => {
+    const messages = [
+      { key: 'row-1', rowId: 1, role: 'user', text: 'Check again.', images: ['/images/first.png'] },
+      { key: 'row-2', rowId: 2, role: 'assistant', text: 'First check.' },
+      { key: 'row-3', rowId: 3, role: 'user', text: 'Check again.', images: ['/images/first.png'] },
+    ]
+    const recovered = restoreInflight(messages, { session_id: 'runtime', info: {}, running: true, inflight: { user: 'Check again.\n@image:/images/second.png\n[screenshot]' } })
+    expect(recovered.slice(0, 3)).toEqual(messages)
+    expect(recovered.at(-1)).toMatchObject({ text: 'Check again.', images: ['/images/second.png'] })
   })
 
   it('restores the active assistant without duplicating the persisted user', () => {

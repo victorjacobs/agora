@@ -33,6 +33,18 @@ export function writePins(storage: Pick<Storage, 'getItem' | 'setItem'>, endpoin
 }
 const nativePinned = (row: Pick<SessionRow, 'pinned'>) => row.pinned === true || row.pinned === 1
 const hasFlag = (row: SessionRow) => [true, false, 0, 1].includes(row.pinned as boolean)
+function pinError(value: unknown): string {
+  if (value instanceof HttpError) {
+    if (value.status === 401) return 'Reconnect to Hermes before changing pins.'
+    if (value.status === 403) return 'This account does not have permission to change this chat’s pin.'
+    if (value.status === 404) return 'This chat no longer exists. Retry pins to refresh chats.'
+    if (value.status === 409) {
+      if (/client_upgrade_required|mutation_identity_required/.test(value.message)) return 'Update Agora and Hermes to compatible versions, then reconnect before changing pins.'
+      return 'This chat changed or is busy in Hermes. Retry pins to check its current state before trying again.'
+    }
+  }
+  return 'Could not confirm the pin change. Retry pins to check Hermes before trying again.'
+}
 const storageError = 'Could not update the old pin backup. Allow browser storage, then Retry pins before unpinning migrated chats.'
 
 export function usePinnedConversations(endpoint: Ref<string>, connected: Ref<boolean>, sessions: Ref<SessionRow[]>, api = new HermesApi(), profile: Ref<string | undefined> = ref(undefined), selected: Ref<Pick<SessionRow, 'id' | 'profile'>> = ref({ id: '' })) {
@@ -125,7 +137,7 @@ export function usePinnedConversations(endpoint: Ref<string>, connected: Ref<boo
           recordAttempt(pin)
         } catch { error.value = storageError; return }
         if (!nativePinned(before)) {
-          await api.setPinned(pin.id, true, pin.profile)
+          await api.setPinned(pin.id, true, pin.profile, () => valid(scope) && pin.profile === resolvedProfile.value)
           if (!valid(scope)) return
         }
         const after = await api.session(pin.id, pin.profile)
@@ -187,7 +199,7 @@ export function usePinnedConversations(endpoint: Ref<string>, connected: Ref<boo
     error.value = ''
     details.value[conversationKey(pin)] = { ...before, ...pin, pinned: desired }
     try {
-      await api.setPinned(pin.id, desired, pin.profile)
+      await api.setPinned(pin.id, desired, pin.profile, () => valid(scope) && pin.profile === resolvedProfile.value)
       if (!valid(scope)) return
       const row = await api.session(pin.id, pin.profile)
       if (!valid(scope)) return
@@ -197,11 +209,11 @@ export function usePinnedConversations(endpoint: Ref<string>, connected: Ref<boo
         confirmed.add(operationKey(reference))
         try { acknowledge(reference) } catch { error.value = storageError }
       }
-    } catch {
+    } catch (value) {
       if (!valid(scope)) return
       if (before) details.value[conversationKey(pin)] = before
       else delete details.value[conversationKey(pin)]
-      error.value = 'Could not confirm the pin change. Retry pins to check Hermes before trying again.'
+      error.value = pinError(value)
     } finally { busy.value.delete(key); revision++ }
   }
   function remove(session: Pick<SessionRow, 'id' | 'profile'>) {

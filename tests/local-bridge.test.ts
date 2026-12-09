@@ -27,7 +27,8 @@ function sessionDatabase() {
   return join(directory, 'sessions.sqlite')
 }
 
-async function fixture(publicOrigin?: string, options: { sessionDb?: string; sessionIdleSeconds?: number } = {}) {
+async function fixture(publicOrigin?: string, options: { sessionDb?: string; sessionIdleSeconds?: number; agentDb?: string } = {}) {
+  let principal = 'alice'
   let challenge = ''
   let token = 'access-1'
   let refreshToken = 'refresh-1'
@@ -38,6 +39,10 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
   let transientRefreshFailure = false
   let pauseIdentity: (() => Promise<void>) | undefined
   let pauseRefresh: (() => Promise<void>) | undefined
+  let pauseMetadata: (() => Promise<void>) | undefined
+  let agentFailure = false
+  let agentTitle = 'Cached title'
+  let agentRows = [{ id: 1, role: 'user', content: 'PRIVATE ROOT' }, { id: 2, role: 'assistant', content: 'PRIVATE ANSWER' }]
   let refreshedExpiry = false
   const records: Array<{ path: string; authorization?: string; cookie?: string }> = []
   const upstreamServer = createServer(async (request, response) => {
@@ -86,11 +91,25 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
       return
     }
     if (['/api/media', '/api/media/proxy'].includes(url.pathname)) return send({ data_url: 'data:image/png;base64,aGVsbG8=' })
+    if (url.pathname === '/api/sessions/test/mutation-snapshot' && request.method === 'GET') {
+      expect(url.searchParams.get('profile')).toBe('work')
+      return send({ session_id: 'test', exists: true, runtime_revision: 17, runtime_generation: 2 })
+    }
+    if (/^\/api\/sessions\/cached(?:-\d+)?$/.test(url.pathname) && request.method === 'GET') {
+      if (pauseMetadata) await pauseMetadata()
+      return send({ id: url.pathname.split('/').at(-1), profile: url.searchParams.get('profile'), title: agentTitle, last_active: 1700000000, message_count: 900 }, agentFailure ? 503 : 200)
+    }
+    if (/^\/api\/sessions\/cached(?:-\d+)?\/messages$/.test(url.pathname)) {
+      expect(url.searchParams.get('order')).toBe('latest')
+      expect(url.searchParams.get('limit')).toBe('500')
+      expect(url.searchParams.get('inline_images')).toBe('false')
+      return send({ session_id: url.pathname.split('/').at(-2), profile: url.searchParams.get('profile'), messages: agentRows, pagination: { offset: 0, limit: 500, returned: agentRows.length } })
+    }
     if (url.pathname === '/api/sessions/test' && request.method === 'GET') return send({ id: 'test', title: 'Pinned chat', profile: url.searchParams.get('profile') })
     if (url.pathname === '/api/sessions/search') return send({ results: [{ id: 'old', title: 'Older chat' }] })
     if (url.pathname === '/api/auth/me') {
       if (pauseIdentity) await pauseIdentity()
-      return send({ display_name: 'Synthetic operator' })
+      return send({ display_name: 'Synthetic operator', provider: 'oidc', user_id: principal, org_id: 'family' })
     }
     if (url.pathname === '/api/auth/ws-ticket') return send({ ticket: 'synthetic-ticket', ttl_seconds: 30 })
     if (url.pathname === '/api/sessions/test' && request.method === 'PATCH') {
@@ -158,14 +177,17 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     return { cookie, callback, loginCookie, completed }
   }
   return {
+    principal: (id: string) => { principal = id },
     origin, login, beginLogin, records, get bridge() { return bridge }, request, publicOrigin,
-    pause: (route: 'identity' | 'refresh') => {
+    agent: (title: string, rows = agentRows, failure = false) => { agentTitle = title; agentRows = rows; agentFailure = failure },
+    pause: (route: 'identity' | 'refresh' | 'metadata') => {
       let release!: () => void
       let notify!: () => void
       const waiting = new Promise<void>(resolve => { release = resolve })
       const started = new Promise<void>(resolve => { notify = resolve })
       const wait = () => { notify(); return waiting }
       if (route === 'identity') pauseIdentity = wait
+      else if (route === 'metadata') pauseMetadata = wait
       else pauseRefresh = wait
       return { started, release }
     },
@@ -182,6 +204,191 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it('serves authenticated snapshots while refresh is deferred and persists read-ahead across devices and restart', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (suffix = '', token = cookie) => (await test.request(path + suffix, { headers: { Cookie: token } })).json()
+    const { scope } = await get()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, ...body }) })
+    const added = await post({ id: 'cached' })
+    expect(added.status).toBe(200)
+    expect(await added.json()).toMatchObject({ summaryCache: true, entry: { readThrough: 0, cachedAt: 0 } })
+    const pause = test.pause('metadata')
+    try {
+      const snapshot = await get()
+      expect(snapshot).toMatchObject({ summaryCache: true, summaryPending: true })
+      await pause.started
+      const membership = await get('&id=cached')
+      expect(membership.entries[0]).not.toHaveProperty('title')
+      expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(2)
+      expect((await post({ action: 'read', id: 'cached', readThrough: 20 })).status).toBe(200)
+    } finally { pause.release() }
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Cached title', updated: 1700000000000, replyCount: 1, latestReplyId: 2, readThrough: 20, unread: false }))
+    const second = await test.login()
+    expect((await get('', second.cookie)).entries[0].readThrough).toBe(20)
+    test.restart()
+    const next = await test.login()
+    expect((await get('', next.cookie)).entries[0]).toMatchObject({ title: 'Cached title', readThrough: 20 })
+    expect((await test.request(path, { method: 'POST', headers: { Cookie: next.cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids: ['cached'] }) })).status).toBe(200)
+  })
+
+  it('retains stale summaries on failure, backs off automatic work, and forces refresh without transcripts', async () => {
+    let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, ...body }) })
+    await post({ id: 'cached' }); await get()
+    await vi.waitFor(async () => expect((await get()).entries[0].title).toBe('Cached title'))
+    const calls = test.records.filter(row => row.path === '/api/sessions/cached').length
+    expect((await get()).summaryPending).toBe(false)
+    expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(calls)
+    test.agent('Do not replace cached title', undefined, true); now += 15_001
+    const blocked = test.pause('metadata')
+    try {
+      const warm = await get()
+      expect(warm).toMatchObject({ summaryPending: true, entries: [expect.objectContaining({ title: 'Cached title', replyCount: 1 })] })
+      await blocked.started
+    } finally { blocked.release() }
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Cached title', unavailable: true }))
+    const failures = test.records.filter(row => row.path === '/api/sessions/cached').length
+    await get(); await get()
+    expect(test.records.filter(row => row.path === '/api/sessions/cached')).toHaveLength(failures)
+    test.agent('Recovered title')
+    expect((await (await post({ action: 'refresh', ids: ['cached'] })).json()).summaryPending).toBe(true)
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ title: 'Recovered title', unavailable: false }))
+    for (const body of [{ action: 'refresh', ids: ['missing'] }, { action: 'read', id: 'missing', readThrough: 1 }]) expect((await post(body)).status).toBe(404)
+    for (const body of [{ action: 'refresh', ids: Array(41).fill('cached') }, { action: 'read', id: 'cached', readThrough: -1 }, { action: 'read', id: 'cached', readThrough: 1.5 }]) expect((await post(body)).status).toBe(400)
+    const { readFileSync } = await import('node:fs')
+    expect(readFileSync(db).toString()).not.toMatch(/PRIVATE ROOT|PRIVATE ANSWER|access-1|refresh-1/)
+  })
+
+  it.each(['logout', 'dispose'] as const)('fences late background writes after %s', async mode => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (token = cookie) => (await test.request(path, { headers: { Cookie: token } })).json()
+    const { scope } = await get()
+    await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: 'cached' }) })
+    const pause = test.pause('metadata')
+    await get(); await pause.started
+    if (mode === 'logout') await test.request('/auth/logout', { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, redirect: 'manual' })
+    else test.bridge.dispose()
+    pause.release()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    expect(store.get(agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' }), 'work', 'cached')).toMatchObject({ cachedAt: 0, unavailable: false })
+    store.close()
+  })
+
+  it('coalesces jobs across clients and limits background session reads to two', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const first = await test.login(), second = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (cookie = first.cookie) => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    for (let index = 0; index < 4; index++) await test.request(path, { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: `cached-${index}` }) })
+    const pause = test.pause('metadata')
+    try {
+      await get(); await pause.started
+      await get(second.cookie); await get()
+      expect(test.records.filter(row => /^\/api\/sessions\/cached-\d+$/.test(row.path))).toHaveLength(6)
+    } finally { pause.release() }
+    await vi.waitFor(async () => expect((await get()).entries.every((entry: { cachedAt: number }) => entry.cachedAt > 0)).toBe(true))
+  })
+
+  it('accepts forty maximum-length member IDs in one bounded refresh request', async () => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const { scope } = await (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    const owner = agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' })
+    const ids = Array.from({ length: 40 }, (_, i) => `${i}`.padEnd(256, 'x'))
+    ids.forEach(id => store.add(owner, 'work', id)); store.close()
+    const response = await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids }) })
+    expect(response.status).toBe(200)
+    expect((await response.json()).entries).toHaveLength(40)
+  })
+
+  it('rejects a stale Agent write scope before it can create membership for a replacement principal', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const scope = JSON.stringify([test.bridge.endpoint.href.replace(/\/$/, ''), JSON.stringify(['oidc', 'alice', 'family']), 'work'])
+    test.principal('bob')
+    const response = await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ id: 'test', scope }) })
+    expect(response.status).toBe(409)
+    expect((await (await test.request(path, { headers: { Cookie: cookie } })).json()).entries).toEqual([])
+  })
+  it('durably restores Agent membership after logout/new login and on a second device, but not another principal', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const path = '/api/agora/agent?profile=work'
+    expect((await test.request(path)).status).toBe(401)
+    const first = await test.login()
+    const scope = JSON.stringify([test.bridge.endpoint.href.replace(/\/$/, ''), JSON.stringify(['oidc', 'alice', 'family']), 'work'])
+    const options = { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, body: JSON.stringify({ id: 'test', scope }) }
+    expect((await test.request(path, { ...options, headers: { Cookie: first.cookie } })).status).toBe(403)
+    expect((await test.request(path, options)).status).toBe(200)
+    expect((await test.request(path, { ...options, body: JSON.stringify({ id: 'missing', scope }) })).status).toBe(404)
+    expect((await test.request(path, { ...options, body: JSON.stringify({ id: 'test', owner: 'bob' }) })).status).toBe(400)
+    const read = async (cookie: string) => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    expect((await read(first.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    const batch = await test.request(`${path}&id=missing&id=test`, { headers: { Cookie: first.cookie } })
+    expect((await batch.json()).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    expect((await test.request(`${path}&id=test&id=bad%2FID`, { headers: { Cookie: first.cookie } })).status).toBe(400)
+    expect((await test.request(`${path}${'&id=test'.repeat(41)}`, { headers: { Cookie: first.cookie } })).status).toBe(400)
+    const device = await test.login()
+    expect((await read(device.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    await test.request('/auth/logout', { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, redirect: 'manual' })
+    const next = await test.login()
+    expect((await read(next.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    test.restart()
+    const restarted = await test.login()
+    expect((await read(restarted.cookie)).entries.map((row: { id: string }) => row.id)).toEqual(['test'])
+    test.principal('bob')
+    const other = await test.login()
+    expect((await read(other.cookie)).entries).toEqual([])
+    expect((await test.request(`${path}&id=test`, { headers: { Cookie: other.cookie } })).status).toBe(200)
+    expect((await (await test.request(`${path}&id=test`, { headers: { Cookie: other.cookie } })).json()).entries).toEqual([])
+    test.principal('')
+    const unavailable = await test.request(path, { headers: { Cookie: other.cookie } })
+    expect(unavailable.status).toBe(503)
+    expect(await unavailable.json()).not.toHaveProperty('entries')
+  })
+  it('forwards only authenticated same-origin read-only mutation snapshots without exposing credentials', async () => {
+    const test = await fixture()
+    const path = '/api/sessions/test/mutation-snapshot?profile=work'
+    expect((await test.request(path)).status).toBe(401)
+    expect(test.records.some(row => row.path.endsWith('/mutation-snapshot'))).toBe(false)
+    const { cookie } = await test.login()
+    const hostileHeaders: Record<string, string>[] = [{ Cookie: cookie, Origin: 'https://evil.test' }, { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' }]
+    for (const headers of hostileHeaders) {
+      expect((await test.request(path, { headers })).status).toBe(403)
+    }
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      expect((await test.request(path, { method, headers: { Cookie: cookie, Origin: test.origin } })).status).toBe(404)
+    }
+    expect((await test.request(`${path.replace('mutation-snapshot', 'mutation-snapshot/extra')}`, { headers: { Cookie: cookie } })).status).toBe(404)
+    expect(test.records.some(row => row.path.endsWith('/mutation-snapshot'))).toBe(false)
+    const response = await test.request(path, { headers: { Cookie: cookie, Origin: test.origin } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ session_id: 'test', exists: true, runtime_revision: 17, runtime_generation: 2 })
+    const forwarded = test.records.filter(row => row.path.endsWith('/mutation-snapshot'))
+    expect(forwarded).toEqual([{ path: '/api/sessions/test/mutation-snapshot', authorization: 'Bearer access-1', cookie: undefined }])
+    expect(JSON.stringify([...response.headers])).not.toContain('access-1')
+    expect(JSON.stringify([...response.headers])).not.toContain('refresh-1')
+  })
+
   it('reports push unconfigured only to authenticated same-origin clients', async () => {
     const test = await fixture()
     expect((await test.request('/api/agora/push')).status).toBe(401)
@@ -398,7 +605,7 @@ describe('local remote-Hermes connection', () => {
     const { cookie } = await test.login()
     expect(cookie).not.toContain('access-1')
     const identity = await fetch(`${test.origin}/api/auth/me`, { headers: { Cookie: cookie } })
-    expect(await identity.json()).toEqual({ display_name: 'Synthetic operator' })
+    expect(await identity.json()).toEqual({ display_name: 'Synthetic operator', provider: 'oidc', user_id: 'alice', org_id: 'family' })
     expect(test.records.findLast(record => record.path === '/api/auth/me')?.authorization).toBe('Bearer access-1')
     expect(test.records.findLast(record => record.path === '/api/auth/me')?.cookie).toBeUndefined()
     const config = await fetch(`${test.origin}/api/agora/connection`)

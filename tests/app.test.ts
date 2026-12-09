@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 import App from '../src/App.vue'
-import { ChatClient } from '../src/hermes/chat'
+import ChatSurface from '../src/ChatSurface.vue'
+import { ChatClient, initialState } from '../src/hermes/chat'
+import { AgentChannel } from '../src/hermes/agent-channel'
 import { HermesApi } from '../src/hermes/api'
 import { Gateway } from '../src/hermes/gateway'
 import { CronApi } from '../src/hermes/cron'
 import { historyMessages } from '../src/hermes/transcript'
 
 let cleanup = () => {}
-beforeEach(() => { vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false }))) })
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+})
 afterEach(() => { cleanup(); document.body.innerHTML = ''; localStorage.clear(); vi.unstubAllGlobals() })
 
 function renderApp() {
@@ -34,6 +39,121 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('keeps thread replies inline and settings-free while retaining named messages and classic settings', async () => {
+    const state = reactive(initialState())
+    Object.assign(state, { connection: 'ready', authRequired: true, identity: 'Victor', selected: 'thread', profile: 'work', messages: [{ key: 'ask', role: 'user', text: 'A focused question' }, { key: 'reply', role: 'assistant', text: 'A focused answer' }] })
+    const client = new ChatClient(state), inline = ref(true), mobile = ref(false)
+    const host = document.createElement('div'); document.body.append(host)
+    const app = createApp(() => h(ChatSurface, { state, chat: client, mobile: mobile.value, inlineReply: inline.value }))
+    app.mount(host)
+    cleanup = () => { app.unmount(); client.dispose(); host.remove() }
+    await nextTick()
+    expect([...host.querySelectorAll('.message-author')].map(element => element.textContent)).toEqual(['Victor', 'Hermes'])
+    expect(host.querySelector('select[aria-label="Model"]')).toBeNull()
+    expect(host.querySelector('select[aria-label="Reasoning effort"]')).toBeNull()
+    const scroll = host.querySelector('.chat-scroll')!
+    expect(scroll.contains(host.querySelector('.transcript'))).toBe(true)
+    expect(scroll.contains(host.querySelector('.composer-footer'))).toBe(true)
+    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('1')
+    expect(host.querySelector('.inline-flow')).not.toBeNull()
+    mobile.value = true
+    await nextTick()
+    expect(host.querySelector('.inline-flow')).toBeNull()
+    expect(host.querySelector('.transcript')?.getAttribute('aria-label')).toBe('Chat messages')
+    expect(host.querySelector('.transcript')?.getAttribute('tabindex')).toBe('0')
+    expect(host.querySelector('select[aria-label="Model"]')).toBeNull()
+    expect(host.querySelector('.inline-reply')).not.toBeNull()
+    inline.value = false
+    await nextTick()
+    expect(host.querySelector('select[aria-label="Model"]')).not.toBeNull()
+    expect(host.querySelector('select[aria-label="Reasoning effort"]')).not.toBeNull()
+    expect(host.querySelector('textarea')?.getAttribute('rows')).toBe('1')
+    state.authRequired = false
+    await nextTick()
+    expect(host.querySelector('.message-author')?.textContent).toBe('You')
+  })
+  it.each(['rail', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
+    window.history.replaceState(null, '', '/')
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
+    const ownerState = reactive(initialState())
+    Object.assign(ownerState, { selected: 'stored', runtime: 'agent-runtime', profile: 'work', connection: 'ready' })
+    const owner = new ChatClient(ownerState)
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true
+      this.state.threads.set('stored', owner)
+    })
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'
+    client.state.launchProfile = 'work'
+    const unmount = cleanup
+    cleanup = () => {
+      unmount(); owner.dispose(); window.history.replaceState(null, '', '/')
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+    await nextTick()
+    expect(host.querySelector('.agent-workspace')).not.toBeNull()
+    const agentButton = host.querySelector<HTMLButtonElement>('.agent-destination')!
+    await vi.waitFor(() => expect(agentButton.getAttribute('aria-current')).toBe('page'))
+    expect(agentButton.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(2)
+    ownerState.uncertain = true
+    client.state.draft = 'Do not resend the ambiguous followup'
+    expect(client.state.uncertain).toBe(false)
+    if (route === 'rail') host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
+    else if (route === 'switcher') {
+      client.state.sessions = [{ id: 'stored', profile: 'work', title: 'Unconfirmed Agent chat' }]
+      vi.spyOn(client, 'open').mockResolvedValue()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+      await nextTick()
+      expect(host.querySelector('.agent-workspace')).not.toBeNull()
+      expect(client.state.uncertain).toBe(false)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      await nextTick()
+      host.querySelector<HTMLElement>('.conversation-switcher [role="option"]')!.click()
+    }
+    else {
+      window.history.replaceState(null, '', '/?view=chat')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }
+    await nextTick()
+    expect(client.state.uncertain).toBe(true)
+    expect(client.canSend()).toBe(false)
+    expect(host.textContent).toContain('The last send may have reached Hermes')
+    expect(ownerState.uncertain).toBe(true)
+  })
+  it.each([['/', true], ['/?view=chat', false], ['/?session=stored', false], ['/?view=agent&thread=stored', true]] as const)('enables Agent without an experimental setting or legacy preference while respecting %s', async (path, defaultAgent) => {
+    window.history.replaceState(null, '', path)
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    const enable = vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true
+      this.state.loaded = true
+    })
+    const open = vi.spyOn(AgentChannel.prototype, 'open').mockResolvedValue()
+    localStorage.setItem(`agora.agent-view:${JSON.stringify(['https://hermes.test', 'alice', 'work'])}`, 'false')
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'
+    client.state.launchProfile = 'work'
+    client.state.draft = 'Classic draft'
+    const unmount = cleanup
+    cleanup = () => { unmount(); window.history.replaceState(null, '', '/') }
+    await nextTick(); await nextTick()
+    expect(enable).toHaveBeenCalledOnce()
+    expect(host.querySelector('[aria-label="Agent"]')).not.toBeNull()
+    expect(host.querySelector<HTMLElement>('.agent-workspace')?.style.display).toBe(defaultAgent ? '' : 'none')
+    expect(vi.mocked(ChatClient.prototype.start).mock.calls[0]?.[1]).toEqual({ restoreLastChat: !defaultAgent })
+    if (path.includes('thread=')) expect(open).toHaveBeenCalledWith('stored')
+    host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+    await nextTick()
+    expect(host.querySelector('[aria-label="Agent view"]')).toBeNull()
+    expect(host.querySelector('.settings-content')?.textContent).not.toContain('Experimental')
+    expect(client.state.draft).toBe('Classic draft')
+    expect(host.textContent).not.toContain('For later')
+  })
   it('resolves a selected header pin even when the selected chat is not in the loaded list', async () => {
     vi.spyOn(HermesApi.prototype, 'sessions').mockResolvedValue({ sessions: [], total: 0 })
     vi.spyOn(HermesApi.prototype, 'session').mockResolvedValue({ id: 'stored', profile: 'work', pinned: 1 })
@@ -62,7 +182,7 @@ describe('chat interface', () => {
     expect([...host.querySelectorAll('.session-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
     expect(client.state.sessions).toHaveLength(4)
     expect(client.state.total).toBe(23)
-    host.querySelector<HTMLButtonElement>('[aria-label="Switch chat"]')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
     await nextTick()
     const switcher = host.querySelector('.conversation-switcher')!
     expect([...switcher.querySelectorAll('.switcher-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
@@ -349,7 +469,7 @@ describe('chat interface', () => {
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
     expect(sheet.open).toBe(true)
     await vi.waitFor(() => expect(sheet.querySelector('[aria-label="Unpin chat"]')).not.toBeNull())
-    sheet.querySelector<HTMLButtonElement>('[aria-label="Switch chat"]')!.click()
+    sheet.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
     await nextTick()
     const option = host.querySelector('.conversation-switcher [role="option"]')!
     const row = sheet.querySelector('.session-row')!
@@ -360,6 +480,9 @@ describe('chat interface', () => {
     }
     expect(option.querySelector('[aria-label="Pinned chat"]')).not.toBeNull()
     expect(option.querySelector('button')).toBeNull()
+    expect(sheet.open).toBe(false)
+    const switcherDialog = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
+    await vi.waitFor(() => expect(document.activeElement).toBe(switcherDialog.querySelector('input')))
     client.state.requests = [{ id: 'question', method: 'clarification', params: {} }]
     await nextTick()
     for (const target of [option, row]) {
@@ -372,6 +495,11 @@ describe('chat interface', () => {
     client.state.unreadReplies = []
     await nextTick()
     for (const target of [option, row]) expect(target.querySelector('.session-indicator, .session-process-indicator, .unread-reply')).toBeNull()
+    switcherDialog.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+    await nextTick()
+    expect(switcherDialog.open).toBe(false)
+    expect(sheet.open).toBe(false)
+    expect(document.activeElement).toBe(host.querySelector('[aria-label="Open navigation"]'))
   })
 
   it('renders safe user Markdown without changing its source text', async () => {
@@ -425,25 +553,25 @@ describe('chat interface', () => {
     expect(client.state.selected).toBe('stored')
     vi.restoreAllMocks()
   })
-  it('uses one mobile composer row and remeasures when crossing the desktop breakpoint', async () => {
+  it('keeps one composer row and remeasures wrapping when crossing the desktop breakpoint', async () => {
     const media = Object.assign(new EventTarget(), { matches: false })
     vi.stubGlobal('matchMedia', vi.fn(query => query === '(max-width: 760px)' ? media : { matches: false }))
     const { host, client } = mountApp()
     await nextTick()
     const input = host.querySelector<HTMLTextAreaElement>('#prompt')!
-    Object.defineProperty(input, 'scrollHeight', { get: () => input.rows === 1 ? 29 : 58 })
+    Object.defineProperty(input, 'scrollHeight', { get: () => media.matches ? 58 : 29 })
     client.state.draft = 'Retain this draft'
     await nextTick()
-    expect(input.rows).toBe(2)
-    expect(input.style.height).toBe('58px')
+    expect(input.rows).toBe(1)
+    expect(input.style.height).toBe('29px')
     media.matches = true
     media.dispatchEvent(new Event('change')); await nextTick()
     expect(input.rows).toBe(1)
-    expect(input.style.height).toBe('29px')
+    expect(input.style.height).toBe('58px')
     media.matches = false
     media.dispatchEvent(new Event('change')); await nextTick()
-    expect(input.rows).toBe(2)
-    expect(input.style.height).toBe('58px')
+    expect(input.rows).toBe(1)
+    expect(input.style.height).toBe('29px')
     expect(input.value).toBe('Retain this draft')
   })
 
@@ -508,10 +636,11 @@ describe('chat interface', () => {
     expect(open).not.toHaveBeenCalled()
     const groups = host.querySelectorAll('.session-group')
     expect(groups[0]?.getAttribute('aria-label')).toBe('Pinned')
+    expect([...groups].map(group => group.getAttribute('aria-label'))).toEqual(['Pinned', 'Recents'])
     expect(groups[0]?.textContent).toContain('Another chat')
     expect(groups[1]?.textContent).not.toContain('Another chat')
     await vi.waitFor(() => expect(groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')?.disabled).toBe(false))
-    expect(update).toHaveBeenCalledWith('another', true, 'work')
+    expect(update).toHaveBeenCalledWith('another', true, 'work', expect.any(Function))
     expect(localStorage.getItem('agora.pinned-conversations')).toBeNull()
     groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')!.click()
     await nextTick()
@@ -595,7 +724,7 @@ describe('chat interface', () => {
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'command-one' }), 'once')
   })
 
-  it('shows a collapsed thinking trace with a live spinner and safely readable content', async () => {
+  it('shows collapsed turn activity with live reasoning and safely readable content', async () => {
     const { host, client } = mountApp()
     client.state.running = true
     client.state.messages = [
@@ -603,13 +732,14 @@ describe('chat interface', () => {
       { key: 'reason', role: 'assistant', text: '', reasoning: { text: '**Review**\n\n<img src=x onerror=alert(1)>\n\n[unsafe](javascript:alert(1))', active: true } },
     ]
     await nextTick()
-    const trace = host.querySelector<HTMLDetailsElement>('.thinking-trace')!
+    const trace = host.querySelector<HTMLDetailsElement>('.turn-activity')!
     expect(trace.open).toBe(false)
     expect(trace.querySelector('summary')?.textContent).toContain('Thinking…')
-    expect(trace.querySelector('.session-indicator')).not.toBeNull()
+    expect(host.querySelector('.message-author .session-indicator')).not.toBeNull()
+    expect(trace.querySelector('.session-indicator')).toBeNull()
     trace.querySelector('summary')!.click()
     expect(trace.open).toBe(true)
-    expect(trace.querySelector('.trace-text')?.textContent).toContain('<img src=x')
+    expect(trace.querySelector('.activity-reasoning')?.textContent).toContain('<img src=x')
     expect(trace.querySelector('strong')?.textContent).toBe('Review')
     expect(trace.querySelector('a[href^="javascript:"]')).toBeNull()
     expect(trace.querySelector('img')).toBeNull()
@@ -626,7 +756,106 @@ describe('chat interface', () => {
     expect(host.querySelector('.message.assistant .message-block > .markdown')?.closest('details')).toBeNull()
   })
 
-  it('shows running calls and their details in the expandable tool group', async () => {
+  it('keeps the assistant header present while the first thinking status arrives before reasoning text', async () => {
+    const { host, client } = mountApp()
+    client.state.running = true
+    client.state.messages = [{ key: 'user', role: 'user', text: 'Check the fixture' }, { key: 'live', role: 'assistant', text: '' }]
+    await nextTick()
+    const author = host.querySelector('.message.assistant .message-author')
+    expect(author?.textContent).toBe('Hermes')
+    client.state.activity = 'Thinking about the fixture'
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+    client.state.messages[1]!.reasoning = { text: 'Checking the first step', active: true }
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+    client.state.messages[1]!.text = 'Checking the files.'
+    await nextTick()
+    expect(host.querySelector('.message.assistant .message-author')).toBe(author)
+  })
+
+  it.each([false, true])('retains the activity disclosure choice through history keys with a trailing task group: %s', async trailingTask => {
+    const { host, client } = mountApp()
+    client.state.running = true
+    client.state.messages = [
+      { key: 'user', rowId: 1, role: 'user', text: 'Check the fixture' },
+      { key: 'live', role: 'assistant', text: 'Checking.', reasoning: { text: 'Reviewing the fixture', active: true } },
+    ]
+    if (trailingTask) client.state.tasks = [{ key: 'finished-child', goal: 'Review a part of the fixture', status: 'completed', summary: 'Child result', completedAfter: { key: 'live', role: 'assistant', text: 'Checking.' } }]
+    await nextTick()
+    host.querySelector<HTMLDetailsElement>('.turn-activity')!.querySelector('summary')!.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    client.state.running = false
+    client.state.messages = [
+      { key: 'row-1', rowId: 1, role: 'user', text: 'Check the fixture' },
+      { key: 'row-2', rowId: 2, role: 'assistant', text: 'Done.', reasoning: { text: 'Reviewing the fixture', active: false } },
+    ]
+    await nextTick()
+    const log = host.querySelector<HTMLDetailsElement>('.turn-activity')!
+    expect(log.open).toBe(true)
+    log.querySelector('summary')!.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(log.open).toBe(false)
+    client.state.messages.push({ key: 'new-user', rowId: 3, role: 'user', text: 'Check the fixture' }, { key: 'new-live', role: 'assistant', text: '', reasoning: { text: 'A new turn', active: true } })
+    client.state.running = true
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLDetailsElement>('.turn-activity')].map(log => log.open)).toEqual([false, false])
+  })
+
+  it('keeps ordered activity separate from prose and never makes history live', async () => {
+    const { host, client } = mountApp()
+    client.state.messages = [
+      { key: 'u1', role: 'user', text: 'Review the fictional release' },
+      { key: 'a1', role: 'assistant', text: 'I’ll inspect the release notes.', reasoning: { text: 'First reasoning', active: true } },
+      { key: 't1', role: 'tool', name: 'read_file', text: 'error is a literal example, not a failure', tool: { id: 'one', status: 'completed', duration: 0.3, args: 'notes.md', summary: 'Read notes' } },
+      { key: 'a2', role: 'assistant', text: 'The notes match. Checking tests next.', reasoning: { text: 'Second reasoning', active: false } },
+      { key: 't2', role: 'tool', name: 'terminal', text: '12 passed', tool: { id: 'two', status: 'completed', duration: 1.2 } },
+      { key: 'a3', role: 'assistant', text: 'The release is ready.' },
+      { key: 'u2', role: 'user', text: 'Anything else?' },
+      { key: 'a4', role: 'assistant', text: '', reasoning: { text: 'Current reasoning', active: true } },
+    ]
+    client.state.running = true
+    await nextTick()
+    const turns = host.querySelectorAll('.message.assistant')
+    const logs = host.querySelectorAll<HTMLDetailsElement>('.turn-activity')
+    expect(logs).toHaveLength(2)
+    expect(logs[0]!.open).toBe(false)
+    expect(logs[0]!.querySelector('summary')!.textContent).toBe('Activity · 2 tool calls')
+    expect(logs[0]!.querySelector('[role=status]')).toBeNull()
+    expect(logs[1]!.querySelector('summary')!.textContent).toContain('Thinking…')
+    expect(host.querySelector('.thinking-trace, .tool-group:not(.task-result)')).toBeNull()
+    expect(turns[0]!.classList.contains('separate-author')).toBe(false)
+    expect([...turns[0]!.querySelectorAll('.message-block > .markdown')].map(node => node.textContent?.trim())).toEqual(['I’ll inspect the release notes.', 'The notes match. Checking tests next.', 'The release is ready.'])
+    logs[0]!.querySelector('summary')!.click()
+    expect([...logs[0]!.querySelectorAll('.activity-entry > summary')].map(node => node.textContent)).toEqual(['Reasoning', 'read_fileCompleted · 0.3s', 'Reasoning', 'terminalCompleted · 1.2s'])
+    expect(logs[0]!.textContent).toContain('First reasoning')
+    expect(logs[0]!.textContent).toContain('Second reasoning')
+    expect(logs[0]!.textContent).toContain('notes.md')
+    expect(logs[0]!.textContent).toContain('Read notes')
+    logs[0]!.querySelector('summary')!.click()
+    expect(logs[0]!.open).toBe(false)
+    logs[0]!.querySelector('summary')!.click()
+    expect(logs[0]!.open).toBe(true)
+    client.state.running = false
+    client.state.messages[7]!.text = 'No.'
+    await nextTick()
+    expect(logs[0]!.open).toBe(true)
+    expect(logs[1]!.querySelector('summary')!.textContent).toBe('Activity')
+    expect(host.querySelector('.turn-activity [role=status]')).toBeNull()
+    expect(host.querySelector('.command-approval')).toBeNull()
+    client.state.error = 'Fictional request failed. Retry explicitly.'
+    client.state.approvals = [{ request_id: 'visible-approval', command: 'publish fixture', choices: ['once', 'deny'] }]
+    client.state.requests = [{ id: 'visible-question', method: 'clarify', params: { questions: [{ qid: 'fixture', question: 'Which fixture should I use?', choices: ['A', 'B'] }] } }]
+    await nextTick()
+    expect(host.querySelector('.command-approval')?.closest('.turn-activity')).toBeNull()
+    expect(host.querySelector('.command-approval')?.textContent).toContain('publish fixture')
+    expect(host.querySelector('.request-card')?.closest('.turn-activity')).toBeNull()
+    expect(host.querySelector('.request-card')?.textContent).toContain('Which fixture should I use?')
+    expect(host.textContent).toContain('Fictional request failed. Retry explicitly.')
+    expect(host.querySelector('.turn-activity')?.textContent).not.toContain('Fictional request failed')
+  })
+
+  it('shows the current operation in a single expandable activity log', async () => {
     const { host, client } = mountApp()
     client.state.running = true
     client.state.messages = [
@@ -635,15 +864,14 @@ describe('chat interface', () => {
       { key: 'second', role: 'tool', name: 'terminal', text: '', tool: { id: 'two', status: 'running', context: 'npm test <img src=x>', args: '{"command":"npm test"}' } },
     ]
     await nextTick()
-    const group = host.querySelector<HTMLDetailsElement>('.tool-group')!
-    expect(group.querySelector('summary')?.textContent).toContain('2 tool calls')
-    expect(group.querySelector('summary')?.textContent).toContain('1 running')
+    const group = host.querySelector<HTMLDetailsElement>('.turn-activity')!
+    expect(group.querySelector('summary')?.textContent).toContain('Running terminal')
     expect(group.querySelector('summary')?.textContent).toContain('terminal · npm test')
-    expect(group.querySelector('.tool-spinner')).not.toBeNull()
+    expect(host.querySelector('.message-author .session-indicator')).not.toBeNull()
+    expect(group.querySelector('.session-indicator')).toBeNull()
     expect(group.querySelector('img')).toBeNull()
     expect(host.querySelector('.thinking')).toBeNull()
-    expect(host.querySelector('.activity .pulse')).not.toBeNull()
-    expect(host.querySelector('.activity')?.textContent).toContain('Working…')
+    expect(host.querySelector('.activity')).toBeNull()
     group.open = true
     expect(group.querySelector('.tool-arguments pre')?.textContent).toContain('npm test')
     expect(group.textContent).toContain('Waiting for output…')
@@ -651,10 +879,10 @@ describe('chat interface', () => {
     client.state.messages[2]!.text = 'Tests passed'
     await nextTick()
     expect(group.open).toBe(true)
-    expect(group.querySelector('.tool-spinner')).toBeNull()
+    expect(group.querySelector('summary')?.textContent).toContain('Working…')
     expect(group.textContent).toContain('Tests passed')
     expect(group.textContent).toContain('Completed · 0.2s')
-    expect(host.querySelector('.activity .pulse')).not.toBeNull()
+    expect(host.querySelector('.activity')).toBeNull()
     client.state.running = false
     await nextTick()
     expect(host.querySelector('.activity')).toBeNull()
@@ -815,22 +1043,40 @@ describe('chat interface', () => {
     expect(reasoningSelect.disabled).toBe(true)
   })
 
-  it('filters chat titles, opens search results, and clears search on Escape', async () => {
+  it('keeps search hidden behind the header magnifier and opens matching chats through the switcher', async () => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
     const { host, client } = mountApp()
+    const unmount = cleanup
+    cleanup = () => { unmount(); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
     client.state.sessions = [{ id: 'one', title: 'Deployment notes', profile: 'work' }, { id: 'two', title: 'Garden plans', profile: 'work' }]
     const search = vi.spyOn(client, 'searchConversations').mockImplementation(query => { client.state.searchQuery = query })
     const open = vi.spyOn(client, 'open').mockResolvedValue()
     await nextTick()
-    const input = host.querySelector<HTMLInputElement>('[aria-label="Search chats"]')!
+    expect(host.querySelector('.sidebar input[type="search"], .chat-search')).toBeNull()
+    const searchButton = host.querySelector<HTMLButtonElement>('.sidebar-heading [aria-label="Search chats"]')!
+    expect(searchButton.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(searchButton.getAttribute('aria-keyshortcuts')).toBe('Meta+K Control+K')
+    expect(searchButton.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    searchButton.focus(); searchButton.click()
+    await nextTick()
+    const palette = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
+    const input = palette.querySelector<HTMLInputElement>('[aria-label="Find a chat"]')!
+    await vi.waitFor(() => expect(document.activeElement).toBe(input))
+    expect(searchButton.getAttribute('aria-expanded')).toBe('true')
     input.value = 'deploy'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     expect(search).toHaveBeenCalledWith('deploy')
     expect([...host.querySelectorAll('.session-title')].map(element => element.textContent)).toEqual(['Deployment notes'])
-    host.querySelector<HTMLButtonElement>('.session')!.click()
-    expect(open).toHaveBeenCalledWith('one', 'work')
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    palette.querySelector<HTMLElement>('[role="option"]')!.click()
     await nextTick()
+    expect(open).toHaveBeenCalledWith('one', 'work')
+    expect(palette.open).toBe(false)
+    expect(searchButton.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(searchButton)
     expect(search).toHaveBeenLastCalledWith('')
     expect(host.querySelectorAll('.session')).toHaveLength(2)
   })
@@ -840,8 +1086,9 @@ describe('chat interface', () => {
     const { host, client } = mountApp()
     client.state.messages = [{ key: 'image-tool', role: 'tool', name: 'image_generate', text: JSON.stringify({ success: true, image: '/home/hermes/images/cat.png' }) }]
     await vi.waitFor(() => expect(host.querySelector('.markdown img')?.getAttribute('src')).toBe('data:image/png;base64,aGVsbG8='))
-    expect(host.querySelector('details')?.open).toBe(false)
-    expect(host.querySelector('details img')).toBeNull()
+    expect(host.querySelector<HTMLDetailsElement>('.turn-activity')?.open).toBe(false)
+    expect(host.querySelector('.turn-activity img')).toBeNull()
+    expect(host.querySelector('.markdown img')?.closest('.turn-activity')).toBeNull()
     client.state.messages.push({ key: 'reply', role: 'assistant', text: 'Here is the image.' })
     await nextTick()
     expect(host.querySelector('.markdown img')).not.toBeNull()
@@ -872,6 +1119,7 @@ describe('chat interface', () => {
     const link = () => host.querySelector<HTMLAnchorElement>('.message.assistant .media-file a')!
     expect(link().getAttribute('href')).toBe('/api/fs/download?path=%2Fworkspace%2Fproof.pdf&profile=work')
     expect(link().download).toBe('proof.pdf')
+    expect(link().closest('.turn-activity')).toBeNull()
     expect(host.querySelector('.media-file')?.textContent).toContain('proof.pdf')
     expect(host.querySelector('.message.assistant')?.textContent).not.toContain('MEDIA:')
     client.state.profile = 'personal'
@@ -880,6 +1128,7 @@ describe('chat interface', () => {
     client.state.messages = historyMessages({ session_id: 'stored', pagination: { offset: 0, limit: 50, returned: 1 }, messages: [{ id: 1, role: 'assistant', content: text }] })
     await nextTick()
     expect(link().download).toBe('proof.pdf')
+    expect(link().closest('.turn-activity')).toBeNull()
     expect(new URL(link().href).searchParams.get('profile')).toBe('personal')
     expect(request).not.toHaveBeenCalled()
   })
@@ -892,7 +1141,7 @@ describe('chat interface', () => {
     expect(panel.textContent).toContain('Check logs <img src=x>')
     expect(panel.textContent).toContain('2 tool calls')
     expect(panel.querySelector('img')).toBeNull()
-    expect(panel.textContent).toContain('1 running')
+    expect(panel.textContent).toContain('1 active')
     client.state.tasks = [{ key: 'child', goal: 'Check logs', status: 'failed', summary: '<script>danger()</script>' }]
     client.state.messages = [{ key: 'notice', role: 'user', kind: 'async_delegation_complete', text: 'Result evidence', metadata: { display_text: 'Logs checked', task_count: 1, completed_count: 0, failed_count: 1 } }]
     await nextTick()

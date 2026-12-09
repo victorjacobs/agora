@@ -2,6 +2,7 @@ import { Server } from 'node:http'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { HermesBridge } from './bridge.ts'
 import { sessionStorageOptions } from './session-store.ts'
+import { agentStorageOptions } from './agent-store.ts'
 import { pushConfiguration } from './push.ts'
 
 export function localHermesPlugin(endpoint: string, environment: NodeJS.ProcessEnv = process.env): Plugin {
@@ -9,7 +10,7 @@ export function localHermesPlugin(endpoint: string, environment: NodeJS.ProcessE
     if (host !== '127.0.0.1') {
       throw new Error('Local Agora must listen on 127.0.0.1 for the Hermes loopback callback.')
     }
-    const bridge = new HermesBridge(endpoint, fetch, { ...sessionStorageOptions(environment), push: pushConfiguration(environment) })
+    const bridge = new HermesBridge(endpoint, fetch, { ...sessionStorageOptions(environment), ...agentStorageOptions(environment), push: pushConfiguration(environment) })
     server.middlewares.use(bridge.middleware)
     if (!(server.httpServer instanceof Server)) throw new Error('Local Agora requires a plain HTTP loopback server.')
     bridge.attach(server.httpServer)

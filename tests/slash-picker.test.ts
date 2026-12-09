@@ -6,6 +6,17 @@ let cleanup = () => {}
 afterEach(() => { cleanup(); document.body.innerHTML = '' })
 
 describe('command picker', () => {
+  it('keeps simultaneous Agent root and reply suggestion IDs distinct', async () => {
+    const host = document.createElement('div')
+    const load = async () => [{ name: '/help', description: 'Help' }]
+    const app = createApp({ render: () => h('div', ['agent-root', 'agent-reply'].map(idPrefix => h(SlashCommands, { idPrefix, draft: '/', scope: idPrefix, connected: true, load }))) })
+    app.mount(host); cleanup = () => app.unmount()
+    await vi.waitFor(() => expect(host.querySelectorAll('[role=option]')).toHaveLength(2))
+    const ids = [...host.querySelectorAll('[id]')].map(element => element.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(host.querySelector('#agent-root-options')).not.toBeNull()
+    expect(host.querySelector('#agent-reply-option-0')).not.toBeNull()
+  })
   it('loads on demand, filters, selects with keyboard, dismisses, and reloads for a new scope', async () => {
     const props = reactive({ draft: '', scope: 'a', connected: true, load: vi.fn().mockResolvedValue([{ name: '/help', description: 'Help' }, { name: '/context', description: 'Context' }]) })
     let picker!: InstanceType<typeof SlashCommands>

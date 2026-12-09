@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ChatClient, initialState } from './hermes/chat'
+import ChatSurface from './ChatSurface.vue'
+import AgentView from './AgentView.vue'
+import { AgentChannel, agentChannelState } from './hermes/agent-channel'
 import NotificationToggle from './NotificationToggle.vue'
 import { notificationState, ReplyNotifications } from './reply-notifications'
 import { PushNotifications } from './push-notifications'
@@ -8,14 +11,7 @@ import ConversationPin from './ConversationPin.vue'
 import ConversationIndicators from './ConversationIndicators.vue'
 import { conversationKey, usePinnedConversations } from './pinned-conversations'
 import { groupSessions } from './session-groups'
-import { conversationTimeline } from './hermes/transcript'
-import { taskRunning } from './hermes/tasks'
-import ImageAttachments from './ImageAttachments.vue'
-import SlashCommands from './SlashCommands.vue'
-import ComposerSettings from './ComposerSettings.vue'
 import ConversationSwitcher from './ConversationSwitcher.vue'
-import BackgroundTasks from './BackgroundTasks.vue'
-import ChatProcesses from './ChatProcesses.vue'
 import ProviderQuota from './ProviderQuota.vue'
 import MemoryStateView from './MemoryStateView.vue'
 import { memorySections, type MemorySection } from './hermes/memory-state'
@@ -23,11 +19,7 @@ import CronView from './CronView.vue'
 import ResultsView from './ResultsView.vue'
 import type { CronJob } from './hermes/cron'
 import MemoryView from './MemoryView.vue'
-import CommandApprovalCard from './CommandApprovalCard.vue'
-import MemoryApprovalCard from './MemoryApprovalCard.vue'
-import { isMemoryApproval, memoryApprovals, type MemoryApproval } from './hermes/memory'
-import ConversationTurn from './ConversationTurn.vue'
-import RequestCard from './RequestCard.vue'
+import { memoryApprovals, type MemoryApproval } from './hermes/memory'
 import SignInPage from './SignInPage.vue'
 import type { SessionRow } from './hermes/types'
 import { createDrawerGesture, edgeOpeningAllowed } from './conversation-drawer'
@@ -50,7 +42,7 @@ async function signOut() {
     if (!response.ok && response.type !== 'opaqueredirect' && response.status !== 303) throw new Error()
     chat.forgetLastChat()
     state.connection = 'closed'
-    chat.dispose(); notifications.clear()
+    agentChannel.dispose(); chat.dispose(); notifications.clear()
     await pushNotifications.clearDevice()
     window.location.assign('/')
   } catch { notificationSettings.error = 'Could not sign out. Check your connection and try again.' }
@@ -61,7 +53,55 @@ watch(() => state.connection, value => {
 })
 chat.onReply = session => notifications.show(session)
 const sidebarOpen = ref(false)
-const view = ref<'chat' | 'results' | 'memory' | 'cron' | 'settings'>('chat')
+function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
+const view = ref<'agent' | 'chat' | 'results' | 'memory' | 'cron' | 'settings'>(isAgentURL(new URL(window.location.href)) ? 'agent' : 'chat')
+const agent = reactive(agentChannelState())
+const agentChannel = new AgentChannel(agent)
+agentChannel.onChange = () => { void chat.refreshSessions() }
+agentChannel.onReply = session => { if (view.value !== 'agent' || agent.selected !== session.id) notifications.show(session) }
+watch(() => {
+  if (view.value !== 'chat' || !state.selected) return ''
+  const owners = new Set([...agent.threads.values(), agent.root, agent.recovery])
+  const uncertain = [...owners].some(owner => owner && owner.state.selected === state.selected && owner.state.profile === state.profile && (owner.state.uncertain || owner.state.sending))
+  return uncertain ? JSON.stringify([state.selected, state.profile]) : ''
+}, uncertain => {
+  if (uncertain) chat.quarantineUncertain()
+}, { flush: 'sync' })
+let agentScope = ''
+function updateAgentURL(active: boolean, replace = false) {
+  const url = new URL(window.location.href)
+  if (active) { url.searchParams.set('view', 'agent'); if (agent.selected) url.searchParams.set('thread', agent.selected); else url.searchParams.delete('thread') }
+  else { url.searchParams.set('view', 'chat'); url.searchParams.delete('thread') }
+  if (url.href !== window.location.href) window.history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search)
+}
+function restoreAgentURL() {
+  const url = new URL(window.location.href)
+  if (agent.enabled && isAgentURL(url)) {
+    view.value = 'agent'
+    const id = url.searchParams.get('thread') || ''
+    if (id) void agentChannel.open(id)
+    else agentChannel.close()
+  } else if (view.value === 'agent') { view.value = 'chat'; agentChannel.close() }
+}
+watch(() => [state.endpoint, state.principal, state.launchProfile, state.connection] as const, async ([endpoint, principal, profile, connection]) => {
+  if (connection === 'expired' || connection === 'closed') { agentChannel.dispose(); agentScope = ''; if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }; return }
+  if (connection !== 'ready') return
+  const key = endpoint && principal && principal !== 'dashboard' && profile ? JSON.stringify([endpoint, principal, profile]) : ''
+  if (!key) {
+    agentChannel.scope(endpoint, principal, profile)
+    agentScope = ''
+    if (view.value === 'agent') { view.value = 'chat'; updateAgentURL(false, true) }
+    return
+  }
+  if (key === agentScope) return
+  agentChannel.scope(endpoint, principal, profile)
+  agentScope = key
+  await agentChannel.enable()
+  if (agentScope === key && state.connection === 'ready') restoreAgentURL()
+})
+watch(() => agent.selected, () => { if (view.value === 'agent') updateAgentURL(true) })
+watch(view, value => { if (agent.enabled) updateAgentURL(value === 'agent') })
+window.addEventListener('popstate', restoreAgentURL)
 const resultJobs = ref<CronJob[]>([])
 const resultJob = ref('')
 const requestedCronJob = ref('')
@@ -75,11 +115,7 @@ const memoryTitle = computed(() => memorySections.find(section => section.id ===
 const memoryRequests = computed(() => memoryApprovals(state.approvals, state.requests))
 const menuButton = ref<HTMLButtonElement>()
 const closeMenuButton = ref<HTMLButtonElement>()
-const transcript = ref<HTMLElement>()
-const composer = ref<HTMLTextAreaElement>()
 const composerPointer = window.matchMedia('(pointer: coarse)')
-const slashPicker = ref<InstanceType<typeof SlashCommands>>()
-const following = ref(true)
 const dialog = ref<HTMLDialogElement>()
 const switcher = ref<InstanceType<typeof ConversationSwitcher>>()
 const switcherOpen = ref(false)
@@ -88,28 +124,23 @@ let previousSearch = ''
 const dialogKind = ref<'rename' | 'delete'>('rename')
 const newTitle = ref('')
 const mutationPending = ref(false)
-const currentDate = ref(new Date())
-let dateTimer: ReturnType<typeof setInterval> | undefined
+
 const searching = computed(() => Boolean(state.searchQuery.trim()))
 const currentSession = computed(() => ({ id: state.selected, profile: state.profile || import.meta.env.VITE_HERMES_PROFILE || undefined }))
 const pins = usePinnedConversations(computed(() => state.endpoint), computed(() => state.connection === 'ready'), computed(() => state.sessions), undefined, computed(() => state.profile || import.meta.env.VITE_HERMES_PROFILE || undefined), currentSession)
 function confirmLegacyPinImport() {
   if (window.confirm('Import pending old pins again? This will pin those chats in Hermes, including any unpinned on another device.')) void pins.reimport()
 }
-const visibleSessions = computed(() => pins.ordered(chat.visibleSessions(), state.searchQuery).filter(session => session.source !== 'subagent'))
+const catalogSessions = computed(() => pins.ordered(chat.visibleSessions(), state.searchQuery).filter(session => session.source !== 'subagent'))
+const visibleSessions = computed(() => catalogSessions.value.filter(session => !agentChannel.isMember(session)))
+watch([() => agent.enabled, catalogSessions], ([enabled, sessions]) => {
+  if (enabled) void agentChannel.syncMembership(sessions)
+}, { immediate: true })
 const sessionGroups = computed(() => {
   const pinned = visibleSessions.value.filter(pins.isPinned)
-  const groups = groupSessions(visibleSessions.value.filter(session => !pins.isPinned(session)), currentDate.value)
+  const groups = groupSessions(visibleSessions.value.filter(session => !pins.isPinned(session)))
   return pinned.length ? [{ label: 'Pinned', sessions: pinned }, ...groups] : groups
 })
-const displayedRequests = computed(() => state.requests)
-const showingThinking = computed(() => state.running && !state.compressing && !state.activity && !state.messages.some(message => message.tool?.status === 'running'))
-const displayedItems = computed(() => conversationTimeline(state.messages, state.tasks, showingThinking.value))
-const runningTasks = computed(() => state.tasks.filter(taskRunning))
-const activeProcesses = computed(() => state.processes.filter(process => process.status !== 'exited'))
-const displayedApprovals = computed(() => state.approvals.filter(approval =>
-  !state.requests.some(request => request.method === 'approval' && approval.request_id && request.params.request_id === approval.request_id),
-))
 const actionsDisabled = computed(() => state.connection !== 'ready' || state.actionPending || state.settingsPending || mutationPending.value)
 const loginUrl = computed(() => `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
 const checkingSession = computed(() => !state.identity && ['connecting', 'recovering', 'reconnecting'].includes(state.connection))
@@ -153,11 +184,11 @@ function closeSidebar() {
 }
 function selectView(destination: typeof view.value) {
   view.value = destination
+  if (agent.enabled) updateAgentURL(destination === 'agent')
   closeSidebar()
 }
 function newChat() {
   selectView('chat')
-  following.value = true
   void chat.newChat()
 }
 function openSidebar() {
@@ -177,14 +208,18 @@ watch(sidebarOpen, async open => {
 }, { flush: 'post' })
 function changeMobile() { closeSidebar(); mobile.value = mobileMedia.matches }
 
-function openSwitcher() {
-  view.value = 'chat'
+async function openSwitcher() {
   if (showSignIn.value || checkingSession.value || dialog.value?.open) return
   if (switcherOpen.value) { switcher.value?.close(); return }
+  const fromDrawer = mobile.value && sidebarOpen.value
   closeSidebar()
   previousSearch = state.searchQuery
   chat.searchConversations('')
   switcherOpen.value = true
+  if (fromDrawer) {
+    await nextTick()
+    menuButton.value?.focus()
+  }
   void switcher.value?.open()
 }
 
@@ -201,71 +236,12 @@ function globalKey(event: KeyboardEvent) {
 }
 
 function selectSession(session: SessionRow) {
+  const handoff = agentChannel.releaseForClassic(session.id)
+  if (handoff) chat.quarantineUncertain(handoff.id, handoff.profile)
   view.value = 'chat'
+  if (agent.enabled) updateAgentURL(false)
   closeSidebar()
-  following.value = true
   void chat.open(session.id, session.profile || import.meta.env.VITE_HERMES_PROFILE || undefined)
-}
-
-function trackScroll() {
-  const element = transcript.value
-  if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100
-}
-
-async function scrollToLatest(force = true) {
-  await nextTick()
-  if (!force && !following.value) return
-  if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
-  following.value = true
-}
-
-async function loadOlder() {
-  const element = transcript.value
-  const height = element?.scrollHeight || 0
-  const top = element?.scrollTop || 0
-  following.value = false
-  await chat.older()
-  await nextTick()
-  if (element) element.scrollTop = top + element.scrollHeight - height
-}
-
-const attachments = ref<InstanceType<typeof ImageAttachments>>()
-async function send() {
-  if (!state.runtime && state.connection === 'ready' && (state.draft.trim() || state.images.length)) {
-    const images = state.images
-    const draft = state.draft
-    await chat.newChat()
-    state.draft = draft
-    state.images = images
-  }
-  if (state.running ? !chat.canSteer() : !chat.canSend()) return
-  const touchKeyboard = composerPointer.matches
-  if (touchKeyboard) composer.value?.blur()
-
-  if (state.running) await chat.steer()
-  else {
-    following.value = true
-    await chat.send()
-  }
-  if (!touchKeyboard) composer.value?.focus()
-}
-
-function keepComposerFocus(event: MouseEvent) {
-  // iOS can blur despite cancelled pointerdown; mousedown must prevent the pre-click layout shift.
-  if (composerPointer.matches && composerFocused.value && keyboardVisible.value && event.button === 0 && !(event.currentTarget as HTMLButtonElement).disabled) event.preventDefault()
-}
-
-function composerKey(event: KeyboardEvent) {
-  if (event.key === 'Enter' && composerPointer.matches) return
-  if (slashPicker.value?.keydown(event)) return
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send() }
-}
-
-function resizeComposer() {
-  const input = composer.value
-  if (!input) return
-  input.style.height = 'auto'
-  input.style.height = `${Math.min(input.scrollHeight, 240)}px`
 }
 
 function showDialog(kind: 'rename' | 'delete') {
@@ -293,19 +269,8 @@ function decideMemory(approval: MemoryApproval, choice: string) {
   else void chat.approve(approval, choice)
 }
 
-watch(() => [state.messages.length, state.messages.at(-1)?.text, state.messages.at(-1)?.reasoning?.text], () => {
-  if (following.value) void scrollToLatest(false)
-}, { flush: 'post' })
-watch(() => [state.requests.length, state.approvals.length, state.compressing], () => {
-  if (following.value) void scrollToLatest(false)
-}, { flush: 'post' })
 watch(() => [state.endpoint, state.identity], () => notifications.clear())
 watch(() => [state.endpoint, state.identity, state.profile], closeSidebar)
-watch(() => state.selected, () => { following.value = true })
-watch(() => state.tasks.map(task => [task.key, task.status]), () => {
-  if (following.value) void scrollToLatest(false)
-}, { flush: 'post' })
-watch([() => state.draft, composer, mobile], resizeComposer, { flush: 'post' })
 watch(showSignIn, value => {
   if (value) closeSidebar()
   if (value && switcherOpen.value) {
@@ -351,13 +316,13 @@ onMounted(() => {
       style.removeProperty('--app-top')
     }
   }
-  void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE)
-  dateTimer = setInterval(() => { currentDate.value = new Date() }, 60_000)
-  window.addEventListener('resize', resizeComposer)
+  if (view.value === 'agent' && new URLSearchParams(window.location.search).get('view') !== 'agent') updateAgentURL(true, true)
+  void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE, { restoreLastChat: view.value !== 'agent' })
+
   window.addEventListener('keydown', globalKey)
   mobileMedia.addEventListener?.('change', changeMobile)
 })
-onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); clearInterval(dateTimer); window.removeEventListener('resize', resizeComposer); window.removeEventListener('keydown', globalKey); pushNotifications.dispose(); notifications.dispose(); chat.dispose() })
+onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); window.removeEventListener('keydown', globalKey); agentChannel.dispose(); window.removeEventListener('popstate', restoreAgentURL); pushNotifications.dispose(); notifications.dispose(); chat.dispose() })
 </script>
 
 <template>
@@ -378,11 +343,12 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <button v-if="!mobile" class="rail-settings" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" aria-label="Settings" title="Settings" @click="view = 'settings'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg></button>
     </nav>
     <Teleport defer to="#mobile-navigation-content" :disabled="!mobile">
-    <aside v-show="mobile || view !== 'settings'" class="sidebar" :class="{ open: sidebarOpen }" :aria-label="mobile ? 'Application navigation' : view === 'chat' ? 'Chats' : view === 'memory' ? 'Memory navigation' : view === 'results' ? 'Results navigation' : 'Cron navigation'">
+    <aside v-show="mobile || view !== 'settings'" class="sidebar" :class="{ open: sidebarOpen }" :aria-label="mobile ? 'Application navigation' : (view === 'chat' || view === 'agent') ? 'Chats' : view === 'memory' ? 'Memory navigation' : view === 'results' ? 'Results navigation' : 'Cron navigation'">
       <div class="sidebar-heading">
-        <h2>{{ mobile ? 'Agora' : (view === 'chat' ? 'Chats' : view === 'memory' ? 'Memory' : view === 'results' ? 'Results' : 'Cron') }}</h2>
+        <h2>{{ mobile ? 'Agora' : ((view === 'chat' || view === 'agent') ? 'Chats' : view === 'memory' ? 'Memory' : view === 'results' ? 'Results' : 'Cron') }}</h2>
+        <button v-if="mobile || view === 'chat' || view === 'agent'" class="sidebar-search text-button" aria-label="Search chats" aria-haspopup="dialog" :aria-expanded="switcherOpen" aria-keyshortcuts="Meta+K Control+K" :title="`Search chats (${switcherShortcut})`" @click="openSwitcher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></svg></button>
         <button ref="closeMenuButton" class="mobile-close text-button" aria-label="Close navigation" @click="closeSidebar()">×</button>
-        <button v-if="view === 'chat' && !mobile" class="new-chat text-button" :disabled="actionsDisabled" aria-label="New chat" title="New chat" @click="view = 'chat'; closeSidebar(); following = true; chat.newChat()"><span aria-hidden="true">{{ mobile ? '+' : '＋' }}</span></button>
+        <button v-if="(view === 'chat' || view === 'agent') && !mobile" class="new-chat text-button" :disabled="actionsDisabled" aria-label="New chat" title="New chat" @click="view = 'chat'; closeSidebar(); chat.newChat()"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
         <button v-if="view === 'cron' && !mobile" class="new-chat text-button" :disabled="!cronView?.ready || cronView?.busy" aria-label="New cron job" title="New cron job" @click="cronView?.newJob(); closeSidebar()"><span aria-hidden="true">＋</span></button>
       </div>
       <button v-if="mobile" class="drawer-new-chat" :disabled="actionsDisabled" @click="newChat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>New chat</button>
@@ -392,6 +358,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
         <button :class="{ active: view === 'memory' }" :aria-current="view === 'memory' ? 'page' : undefined" aria-label="Memory" @click="selectView('memory')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5c-3-4-8-1-7 3-4 1-4 7 0 8-1 4 5 6 7 2V5Zm0 0c3-4 8-1 7 3 4 1 4 7 0 8 1 4-5 6-7 2V5ZM5 8l3 2m-3 6 3-2m11-6-3 2m3 6-3-2" /></svg><span>Memory</span><span v-if="memoryRequests.length" class="memory-section-count" :aria-label="`${memoryRequests.length} pending memory updates`">{{ memoryRequests.length }}</span></button>
         <button :class="{ active: view === 'cron' }" :aria-current="view === 'cron' ? 'page' : undefined" aria-label="Jobs" @click="selectView('cron')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" /></svg><span>Jobs</span></button>
       </nav>
+      <button v-if="agent.enabled" class="session agent-destination" :class="{ selected: view === 'agent' }" :aria-current="view === 'agent' ? 'page' : undefined" aria-label="Agent" @click="selectView('agent')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M8 16h8" /><circle cx="8" cy="12" r=".8" /><circle cx="16" cy="12" r=".8" /></svg><span class="session-title">Agent</span><svg class="agent-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
       <div class="sidebar-catalog">
       <nav v-if="view === 'memory'" class="session-list" aria-label="Memory sections">
         <button v-for="section in memorySections" :key="section.id" class="session" :class="{ selected: memorySection === section.id }" :aria-current="memorySection === section.id ? 'page' : undefined" @click="memorySection = section.id; closeSidebar()"><span class="session-heading"><span class="session-title">{{ section.title }}</span><span v-if="section.id === 'pending' && memoryRequests.length" class="memory-section-count">{{ memoryRequests.length }}</span></span></button>
@@ -399,12 +366,8 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <nav v-else-if="view === 'results'" class="session-list" aria-label="Result jobs"><button class="session" :class="{ selected: !resultJob }" :aria-current="!resultJob ? 'page' : undefined" @click="resultJob = ''; closeSidebar()"><span class="session-title">All results</span></button><h2 class="session-group-heading">Jobs</h2><button v-for="job in resultJobs" :key="job.id" class="session" :class="{ selected: resultJob === job.id }" :aria-current="resultJob === job.id ? 'page' : undefined" @click="resultJob = job.id; closeSidebar()"><span class="session-title">{{ job.name || job.id }}</span></button></nav>
       <nav v-else-if="view === 'cron'" class="session-list" aria-label="Scheduled jobs"><button v-for="job in cronJobs" :key="job.id" class="session" :class="{ selected: cronView?.selected === job.id }" :aria-current="cronView?.selected === job.id ? 'page' : undefined" :disabled="cronView?.busy" @click="cronView?.select(job.id); closeSidebar()"><span class="session-heading"><span class="session-title">{{ job.name || job.id }}</span><svg v-if="job.enabled === false || job.state === 'paused'" class="cron-paused" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" role="img" aria-label="Paused"><path d="M8 5v14M16 5v14" /></svg></span><span v-if="mobile && job.schedule_display" class="job-selector-meta">{{ job.schedule_display }}</span></button></nav>
       <button v-if="mobile && view === 'cron'" class="sheet-new-job" :disabled="!cronView?.ready || cronView?.busy" @click="cronView?.newJob(); closeSidebar()"><span aria-hidden="true">+</span> New job</button>
-      <div v-if="mobile || view === 'chat'" class="chat-search">
-        <input type="search" aria-label="Search chats" placeholder="Search chats" :value="state.searchQuery" @input="chat.searchConversations(($event.target as HTMLInputElement).value)" @keydown.esc.stop="chat.searchConversations('')" />
-        <button v-if="state.searchQuery" class="text-button" aria-label="Clear search" @click="chat.searchConversations('')">×</button>
-        <button v-else class="text-button switcher-shortcut" aria-label="Switch chat" aria-keyshortcuts="Meta+K Control+K" @click="openSwitcher">{{ switcherShortcut }}</button>
-      </div>
-      <nav v-if="mobile || view === 'chat'" class="session-list" aria-label="Session history">
+
+      <nav v-if="mobile || view === 'chat' || view === 'agent'" class="session-list" aria-label="Session history">
         <template v-if="searching">
           <p v-if="state.searchLoading" class="muted" role="status">Searching…</p>
           <div v-else-if="state.searchError" class="list-error" role="alert"><p>{{ state.searchError }}</p><button @click="chat.searchConversations(state.searchQuery)">Try again</button></div>
@@ -415,12 +378,13 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
           <div v-if="state.listError" class="list-error" role="alert"><p>{{ state.listError }}</p><button @click="chat.refreshSessions()">Try again</button></div>
           <p v-else-if="!state.listLoading && !visibleSessions.length" class="muted">Your chats will appear here.</p>
         </template>
+        <p v-if="agent.enabled && agent.membershipError" class="muted" role="alert">{{ agent.membershipError }} <button class="text-button" :disabled="state.connection !== 'ready'" @click="agentChannel.syncMembership(catalogSessions)">Retry</button></p>
         <p v-if="pins.pendingCount.value && !pins.error.value" class="muted" role="status">{{ pins.pendingCount.value }} old {{ pins.pendingCount.value === 1 ? 'pin' : 'pins' }} waiting to sync. <button v-if="!pins.pins.value.some(pins.isBusy)" class="text-button" :disabled="state.connection !== 'ready'" @click="pins.retry()">Retry pins</button></p>
         <p v-if="pins.error.value" class="muted" role="alert">{{ pins.error.value }} <button class="text-button" :disabled="state.connection !== 'ready'" @click="pins.retry()">Retry pins</button></p>
         <button v-if="pins.uncertainCount.value" class="text-button" :disabled="state.connection !== 'ready' || pins.pins.value.some(pins.isBusy)" @click="confirmLegacyPinImport">Import old pins</button>
         <section v-for="group in sessionGroups" :key="group.label" class="session-group" :aria-label="group.label">
           <h2 class="session-group-heading">{{ group.label }}</h2>
-          <div v-for="session in group.sessions" :key="conversationKey(session)" class="session-row"><button class="session" :class="{ selected: conversationKey(session) === conversationKey(currentSession) }" :aria-current="conversationKey(session) === conversationKey(currentSession) ? 'page' : undefined" :disabled="['connecting', 'reconnecting', 'expired', 'closed'].includes(state.connection)" @click="selectSession(session)">
+          <div v-for="session in group.sessions" :key="conversationKey(session)" class="session-row"><button class="session" :class="{ selected: view === 'chat' && conversationKey(session) === conversationKey(currentSession) }" :aria-current="view === 'chat' && conversationKey(session) === conversationKey(currentSession) ? 'page' : undefined" :disabled="['connecting', 'reconnecting', 'expired', 'closed'].includes(state.connection)" @click="selectSession(session)">
             <span class="session-heading">
               <span class="session-title">{{ session.title || 'Untitled chat' }}</span>
               <ConversationIndicators :status="chat.sessionStatus(session)" :process-count="chat.sessionProcessCount(session)" :unread="chat.hasUnreadReply(session)" />
@@ -432,7 +396,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       </nav>
       </div>
       <footer v-if="mobile" class="drawer-footer">
-        <div v-if="state.selected" class="drawer-chat-actions"><ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" /><button :disabled="actionsDisabled" @click="showDialog('rename')">Rename chat</button><button :disabled="actionsDisabled || state.running || state.sending" @click="showDialog('delete')">Delete chat</button></div>
+        <div v-if="state.selected && view !== 'agent'" class="drawer-chat-actions"><ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" /><button :disabled="actionsDisabled" @click="showDialog('rename')">Rename chat</button><button :disabled="actionsDisabled || state.running || state.sending" @click="showDialog('delete')">Delete chat</button></div>
         <button class="drawer-settings" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" aria-label="Settings" @click="selectView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
         <div class="drawer-account"><span>{{ state.identity || 'Hermes connection' }}</span><button v-if="state.identity" class="text-button" @click="signOut">Sign out</button></div>
       </footer>
@@ -442,7 +406,9 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
     <main :inert="sidebarOpen">
       <header class="conversation-header">
         <button v-if="mobile" ref="menuButton" class="mobile-menu" aria-label="Open navigation" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="openSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16" /></svg></button>
-        <div class="conversation-heading"><h1>{{ view === 'settings' ? 'Settings' : view === 'memory' ? (mobile ? 'Memory' : memoryTitle) : view === 'cron' ? (mobile ? 'Jobs' : 'Cron jobs') : view === 'results' ? 'Results' : state.title }}</h1></div>
+        <button v-if="mobile && view === 'agent' && agent.selected" class="mobile-menu" aria-label="Close thread" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
+        <div class="conversation-heading"><h1>{{ view === 'agent' ? (mobile && agent.selected ? 'Thread' : 'Agent') : view === 'settings' ? 'Settings' : view === 'memory' ? (mobile ? 'Memory' : memoryTitle) : view === 'cron' ? (mobile ? 'Jobs' : 'Cron jobs') : view === 'results' ? 'Results' : state.title }}</h1></div>
+        <button v-if="mobile && view === 'agent' && agent.selected" class="text-button" @click="selectSession({ id: agent.selected, profile: state.launchProfile })">Open chat</button>
         <div v-if="!mobile && state.selected && view === 'chat'" class="header-actions">
           <ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" />
           <button :disabled="actionsDisabled" @click="showDialog('rename')">Rename</button>
@@ -468,50 +434,8 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <ResultsView v-show="view === 'results'" :active="view === 'results'" :connected="state.connection === 'ready'" :profile="state.profile" :job-id="resultJob" @jobs="resultJobs = $event; if (resultJob && !$event.some(job => job.id === resultJob)) resultJob = ''" @manage="manageResult" />
       <MemoryView v-show="view === 'memory' && memorySection === 'pending'" :active="view === 'memory' && memorySection === 'pending'" :runtime="state.runtime" :profile="state.profile" :connected="state.connection === 'ready'" :approvals="memoryRequests" :disabled="actionsDisabled" :load="(runtime, profile) => chat.pendingMemory(runtime, profile)" @decide="decideMemory" />
       <MemoryStateView v-if="memorySection !== 'pending'" v-show="view === 'memory'" :active="view === 'memory'" :section="memorySection" :runtime="state.runtime" :profile="state.profile" :connected="state.connection === 'ready'" :load="(section, profile) => chat.inspectMemory(section, profile)" :read="(id, profile) => chat.readMemoryEntry(id, profile)" :mutate="(id, profile, content) => chat.mutateMemoryEntry(id, profile, content)" />
-      <div v-show="view === 'chat'" ref="transcript" class="transcript" tabindex="0" aria-label="Chat messages" @scroll="trackScroll">
-        <div class="conversation-width">
-          <button v-if="state.hasOlder" class="older-button" :disabled="state.olderLoading || state.connection !== 'ready'" @click="loadOlder">{{ state.olderLoading ? 'Loading…' : '↑ Load older messages' }}</button>
-          <div v-if="!state.messages.length && !state.running" class="empty-conversation">
-            <h2>What are we getting into?</h2>
-            <p>Bring a wild idea, a stubborn bug, or that thing you’ve been putting off.</p>
-          </div>
-          <template v-for="item in displayedItems" :key="item.key">
-            <ConversationTurn v-if="item.kind === 'turn'" :turn="item.turn" :profile="state.profile" :thinking="showingThinking" @image-load="scrollToLatest(false)" />
-            <BackgroundTasks v-else :tasks="item.tasks" error="" :connected="true" />
-          </template>
-          <div v-if="!state.compressing && (state.activity || state.running || displayedRequests.length || displayedApprovals.length)" class="activity" role="status"><span v-if="state.running" class="pulse" aria-hidden="true"></span>{{ displayedRequests.length || displayedApprovals.length ? 'Waiting for your approval or input' : state.activity || 'Working…' }}</div>
-          <p v-if="state.taskError && !runningTasks.length" class="muted task-status-error" role="status">{{ state.taskError }}</p>
-          <RequestCard v-for="request in displayedRequests" :key="request.id" :request="request" :disabled="actionsDisabled" :dashboard-url="state.endpoint || '/'" @answer="chat.answer(request, $event)" />
-          <template v-for="approval in displayedApprovals" :key="approval.request_id || 'pending'">
-          <MemoryApprovalCard v-if="isMemoryApproval(approval)" :approval="approval" :disabled="actionsDisabled" @decide="chat.approve(approval, $event)" />
-          <CommandApprovalCard v-else :approval="approval" :disabled="actionsDisabled" @decide="chat.approve(approval, $event)" />
-          </template>
-        </div>
-      </div>
-      <button v-if="!following && view === 'chat'" class="jump-latest" @click="scrollToLatest()">↓ Latest messages</button>
-
-      <footer v-show="view === 'chat'" class="composer-footer">
-        <div v-if="state.compressing" class="compression-status conversation-width" role="status" :title="state.compressionDetail"><span class="session-indicator" aria-hidden="true"></span><span>Compressing context…</span></div>
-        <div v-if="runningTasks.length || activeProcesses.length || state.processError" class="pinned-work conversation-width">
-          <div v-if="runningTasks.length" class="pinned-tasks">
-            <BackgroundTasks :tasks="runningTasks" :error="state.taskError" :connected="state.connection === 'ready'" />
-          </div>
-          <ChatProcesses v-if="activeProcesses.length" :key="JSON.stringify([state.profile, state.selected])" :processes="activeProcesses" :connected="state.connection === 'ready'" :error="state.processError" :stopping="state.processStops" :scope="JSON.stringify([state.profile, state.selected])" @stop="chat.stopProcess($event)" @retry="chat.refreshProcesses()" />
-          <p v-else-if="state.processError" class="process-status-error" role="status">{{ state.processError }} <button :disabled="state.connection !== 'ready'" @click="chat.refreshProcesses()">Retry status</button></p>
-        </div>
-        <form class="composer conversation-width" style="position: relative" @submit.prevent="send" @paste="attachments?.paste($event)" @dragover.prevent @drop="attachments?.drop($event)">
-          <ImageAttachments ref="attachments" :images="state.images" :scope="JSON.stringify([state.selected, state.profile])" :disabled="state.sending || state.readingImages || state.running || state.compressing || state.connection !== 'ready'" @add="state.images.push($event)" @remove="state.images = state.images.filter(image => image.id !== $event)" @error="state.error = $event" @busy="state.readingImages = $event" />
-          <SlashCommands ref="slashPicker" :draft="state.draft" :scope="JSON.stringify([state.runtime, state.profile])" :connected="state.connection === 'ready'" :load="() => chat.commands()" @select="state.draft = $event; composer?.focus()" />
-          <label class="sr-only" for="prompt">Message Hermes</label>
-          <textarea id="prompt" ref="composer" v-model="state.draft" @focus="composerFocused = true" @blur="composerFocused = false" :role="slashPicker?.visible ? 'combobox' : undefined" :aria-expanded="slashPicker?.visible ? true : undefined" :aria-controls="slashPicker?.visible ? 'slash-options' : undefined" :aria-activedescendant="slashPicker?.activeId" :aria-autocomplete="slashPicker?.visible ? 'list' : undefined" :rows="mobile ? 1 : 2" enterkeyhint="enter" placeholder="Message Hermes…" :title="composerPointer.matches ? 'Enter for a new line' : state.running ? 'Enter to steer · Shift + Enter for a new line' : 'Enter to send · Shift + Enter for a new line'" :disabled="state.connection === 'expired' || state.connection === 'closed'" @keydown="composerKey"></textarea>
-          <div class="composer-bottom">
-            <div class="composer-options"><ComposerSettings :state="state" @model="chat.chooseModel($event)" @reasoning="chat.chooseReasoning($event)" @confirm="state.modelConfirmation && chat.chooseModel(state.modelConfirmation, true)" @cancel="state.modelConfirmation = undefined" @retry="chat.refreshSettings()" /></div>
-            <button v-if="state.running" type="button" class="stop" :disabled="actionsDisabled" @click="chat.stop()">■ Stop</button>
-            <button v-if="state.running" class="primary send" @mousedown="keepComposerFocus" :disabled="!chat.canSteer()" type="submit" title="Send guidance to the running turn without interrupting it">{{ state.sending ? 'Steering…' : 'Steer ↑' }}</button>
-            <button v-else class="primary send" @mousedown="keepComposerFocus" :disabled="state.runtime ? !chat.canSend() : state.connection !== 'ready' || state.settingsPending || state.readingImages || (!state.draft.trim() && !state.images.length)" type="submit">{{ state.sending ? 'Sending…' : 'Send ↑' }}</button>
-          </div>
-        </form>
-      </footer>
+      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false" />
+      <ChatSurface v-if="view !== 'agent'" v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @focus="composerFocused = true" @blur="composerFocused = false" />
     </main>
 
     <ConversationSwitcher ref="switcher" :sessions="visibleSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => chat.hasUnreadReply(session)" :is-pinned="pins.isPinned" :query="state.searchQuery" :loading="searching ? state.searchLoading : state.listLoading" :error="state.searchError || state.listError" :selected="state.selected" :limited="searching && state.searchResults.length >= 100" :has-more="state.sessionsOffset < state.total" :more-loading="state.listLoading" @search="chat.searchConversations($event)" @select="selectSession" @close="closeSwitcher" @retry="searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="chat.refreshSessions(true)" />

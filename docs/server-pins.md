@@ -1,10 +1,13 @@
 # Server-backed chat pins
 
 Pins use Hermes's native `pinned` session flag, not an Agora database. Pin/unpin
-sends `PATCH /api/sessions/{id}` with **only** `{pinned, profile}`; the response
-must confirm `{ok: true, pinned}` and a subsequent detail read must confirm the
-flag. A failed or unconfirmed action rolls back the optimistic indicator and
-shows a retryable error. No chat title or message is migrated.
+first reads `/api/sessions/{id}/mutation-snapshot?profile=…`, then sends the observed
+revision/generation and a unique request ID with `{pinned, profile}` in its PATCH.
+Counters are never guessed. Only a genuinely unsupported snapshot route (404)
+permits the legacy request; authentication, conflict, unavailable or malformed
+snapshot replies never trigger an unfenced fallback. The response and a subsequent
+detail read must confirm the pin flag. Failed/unconfirmed actions roll back the
+optimistic indicator. No chat title or message is migrated.
 
 Pins are shared by clients accessing the same Hermes endpoint and profile,
 **not private to an individual login**. Native pins also exempt chats from
@@ -50,20 +53,24 @@ aliases) with a saving state. Queued imports recheck whether the reference still
 exists, so unpinning a different pending entry cannot be overwritten by a late
 import. Reconnecting during a pre-write read resumes automatic import when the
 obsolete operation releases its lock. Scope changes and logout invalidate late client-side settlement. Requests
-already accepted by Hermes cannot be cancelled; independent clients still have
-ordinary last-write-wins semantics, not a distributed transaction.
+already accepted by Hermes cannot be cancelled. Revision conflicts are surfaced,
+never automatically retried; another deliberate action obtains a fresh snapshot.
 
 ## Verified upstream contract
 
-Checked against the installed Hermes source package
-`/nix/store/irk3f7z9n1mpl427rpiks2i81zh198s2-hermes-agent-0.0.0`,
+Checked against installed Hermes 0.23.5 source, revision
+`a428f5344f777ccafe389c79d5b09384abef1437`,
 not against a private/live session DB; the deployed server revision is unverified:
 
-- `hermes_cli/web_routers/sessions.py`: native PATCH flag update, profile ownership
+- `hermes_cli/web_routers/sessions.py`: mutation snapshots, fenced PATCH flag update, profile ownership
   on detail reads, and boolean flags in session lists. Detail flags may be SQLite
   `0`/`1`; Agora accepts those as well as JSON booleans.
-- `hermes_state_sessions.py`: pin updates cover the compression lineage. Projected
-  list rows expose the live tip plus `_lineage_ids`; Agora uses only that explicit
+- `hermes_cli/web_server_sessions.py`: unfenced mutations are refused with HTTP
+  409 `client_upgrade_required`; missing partial identity is also rejected.
+  The authenticated gateway owner remains the writer. Rename/delete use the same
+  identity requirement (DELETE carries its identity in query parameters).
+- Pin updates cover the compression lineage. Projected list rows expose the live
+  tip plus `_lineage_ids`; Agora uses only that explicit
   metadata to collapse an older root/middle reference, never title/parent guesses.
 - The list API backfills all eligible native pins after its limited SQL window.
   It may return more than 20 rows, including archived pins outside `total`.
@@ -82,8 +89,9 @@ Focused API/hook/component tests cover additive migration, partial acknowledgeme
 readback failures, missing chats, storage failures including reload ambiguity,
 endpoint/profile changes, queued unpin races, compression identity, focus recovery,
 selected-header state and native-backfill pagination. Bridge tests confirm the
-existing authenticated PATCH forwarding and Origin checks; no bridge expansion
-is needed.
+authenticated PATCH forwarding and Origin checks, plus the narrow read-only
+mutation-snapshot route. Modern/legacy contract tests cover observed counters,
+snapshot validation, no-write failures and conflicts without automatic replay.
 
 Run the actual Vue application with fictional fixtures and two independent browser
 contexts:
@@ -95,7 +103,8 @@ AGORA_EVIDENCE_DIR=/path/to/scratch/evidence \
 ```
 
 The script checks automatic migration/reload, a second client's unpin, independent
-server-flag changes, and a retained older pin through 503/reload/retry. It writes a
+server-flag changes, retained older pins through 503/reload/retry, and modern
+revision-fenced requests with explicit conflict recovery. It writes a
 JSON report and a synthetic-data screenshot to the requested scratch directory.
 This is browser-fixture evidence, not live authenticated Hermes/OIDC or physical
 mobile-device acceptance. No Hermes database, session files, or credentials are

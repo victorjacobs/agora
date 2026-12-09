@@ -1,7 +1,8 @@
 {
   "name": "Agora",
   "short_name": "Agora",
-  "start_url": "./",
+  "id": "./",
+  "start_url": "./?view=agent",
   "scope": "./",
   "display": "standalone",
   "icons": [

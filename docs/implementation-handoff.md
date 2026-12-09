@@ -1,6 +1,169 @@
 # Implementation handoff
 
+## Assistant turn activity
+
+`ConversationTurn` keeps meaningful prose and generated images in transcript order,
+with one collapsed `TurnActivity` disclosure for all tool calls and reasoning in
+that existing turn. The expanded ordered log uses lightweight expandable rows;
+reasoning uses the existing sanitized Markdown renderer. No transcript grouping,
+runtime, history or schema changes are involved. Only the latest assistant turn
+can display live activity; approvals, questions and actionable errors remain
+outside the log. Paragraph-led replies keep the author and first sentence inline,
+including long and tool-heavy turns; wrapped lines and later paragraphs have a
+6px inset. Non-prose openings retain their natural block layout. Usernames are
+green in light/dark themes; Hermes stays blue. Disclosure choices survive live
+completion/history-key replacement within the same known user/notification
+boundary, without storing transcript content in browser storage.
+
+User/assistant turns show a local-time `HH:mm` timestamp in a compact gutter.
+Newly submitted messages and steers use their local send time; new live assistant
+rows retain their first-received time internally, including reasoning/interim-only
+starts, but their timestamp stays hidden until the reply finishes. While responding,
+Hermes has one inline activity indicator beside its name; an empty initial phase
+does not add an empty Activity disclosure. Tool/reasoning details remain expandable
+without a duplicate spinner. Older replies keep their timestamps. Prompt sync and
+completion/history recovery reconcile these provisional times with Hermes's
+stored epoch-second `timestamp` field. Agent feed times also use 24-hour time.
+Missing/invalid historical times stay absent; opening a chat never invents arrival
+times for old rows or recovered inflight snapshots. The date is in the tooltip.
+
+Classic chats and shared Agent threads also show the Agent feed's thin date
+separator before the first dated turn and when its local calendar day changes.
+Headings include the year and use the same turn timestamp as the
+time gutter. Tool/progress blocks do not split an assistant turn at midnight;
+undated history and task cards do not invent dates. Separators are display-only,
+so raw history offsets, task anchors and Activity grouping remain unchanged.
+
+Steers use the ordinary user row: the sender, muted `(steer)` modifier and first
+sentence share a line. The modifier is part of the author header, not a separate
+kind block that pushes the message downward; saved display text remains literal.
+
+Internal recalled-memory blocks are excluded from saved and live chat display,
+including split streaming fences and context-only rows. The display filter
+recognizes Hermes's block wrapper plus recalled-context system note; ordinary
+Hindsight discussion, inline tag mentions and fenced code examples remain literal.
+It does not disable recall, rewrite Hermes history or change raw pagination cursors.
+Inflight prompt recovery uses the same display projection before comparing with
+the latest saved prompt, including recalled-context removal and image references.
+The comparison allows the snapshot producer's outer-whitespace trimming but keeps
+attachment identity and all durable repeated rows. This prevents a second,
+untimestamped user row from splitting one assistant turn during recovery.
+
+`tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
+historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes
+fictional multi-round reasoning/tool fixtures in classic chat and the shared Agent
+thread, desktop collapsed/expanded/running captures and mobile completed captures.
+It remains isolated HTTP/WebSocket acceptance, not live Hermes or physical iOS.
+
+## Compact subagent disclosures
+
+`BackgroundTasks` uses one borderless, initially collapsed Subagents disclosure
+per existing task group. Its summary distinguishes active (including queued and
+starting), failed, unknown, interrupted and completed counts. Disconnected cached
+activity is unknown, not live. Connection/read errors remain flagged when closed.
+Expanding shows one-line child summaries; each child expands to its full goal,
+model, tool/count/nesting metadata and exact literal result or error text. Native
+keyboard controls, stable child keys, coarse-pointer 44px targets and reduced
+motion are retained. The existing pinned-work height cap still bounds expansion.
+
+No task identity, result suppression or historical placement contracts changed.
+Internal-notification rows are excluded from history and cached turn display.
+Reconnect snapshots retain their producer-owned `display_kind`/`display_metadata`:
+hidden/internal wakeups never become user messages, while delegation/process results
+remain collapsed result disclosures with their literal evidence. Incoming prompt
+sync tolerates filtered rows without a false sync error. The task-recovery browser
+fixture covers all four inflight kinds with a real parent reply still visible.
+Trailing task strips do not end the foreground assistant turn: live Activity and
+its open choice follow the last actual turn through saved-history key replacement.
+The recovery browser fixture now uses a real 500-raw-row capped window and current
+profile/pin APIs, and still checks missing/cold results, early-warning siblings,
+quoted result delimiters, reconnect, navigation and exact stored placement.
+
+## Default Agent view
+
+Agent is enabled automatically for a verified endpoint/principal/profile and is
+the default landing view. The Experimental setting and browser opt-in preference
+are removed; old preference values have no effect. Explicit chat links and
+`?view=chat` retain classic access, and unsupported/unverified scopes fall back to
+classic chat. Default Agent URLs are established before last-chat restoration.
+Confirmed Agent membership filters ordinary sidebar groups and the switcher;
+thread Open chat and explicit links still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
+parameters, so older members are excluded without loading the whole feed or any
+transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
+lookup failures leave chats accessible with an explicit retry warning.
+
+The feed shows the in-memory fresh ask or cached Hermes thread title and an inset
+thread link, not assistant-answer excerpts. Warm server snapshots include titles,
+timestamps, proven reply totals and unread metadata, so loading the feed does not
+fetch each chat's transcript. Stale/missing metadata refreshes in a bounded,
+coalesced server queue without blocking cached snapshots. Only title/scalar summary
+fields and durable row/read IDs are stored; message content is discarded.
+Background replies give that link a Slack-style unread dot and
+bold weight; the thread shows a thin New divider before its first observed unread assistant
+turn. A thread is acknowledged only while Agent is visible, the document is
+foregrounded, its controller is ready, and the reader follows the latest messages.
+Closing it, switching workspaces or scrolling up does not acknowledge new replies.
+Read watermarks persist in the existing principal/endpoint/profile-scoped
+application database and are shared across reloads/devices. They only advance;
+older requests cannot acknowledge a reply that appeared afterward. Current thread
+history can acknowledge a durable row ahead of a slow summary refresh. Cached
+metadata still requires a verified authenticated request, and logout/scope changes
+discard queued client work. Older bridges retain session-local read state and the
+bounded latest-eight-row preview fallback. Missing IDs do not invent boundaries.
+Exact reply totals count visible user/assistant turns after the
+root (including followups/steers), excluding tools, reasoning-only turns and
+system notices. Partial histories show `Replies` without an invented total.
+The chronological feed opens at its newest ask, including already-loaded mounts.
+It follows content and viewport resizing while at the bottom, so lazy ask previews
+cannot leave the newest content below the viewport. Scrolling up suspends following;
+hidden/inactive feed geometry does not overwrite that reading choice.
+Original asks remain in memory from accepted submissions or a legacy oldest-row
+preview, never persisted under the guise of a title or replaced by a later
+followup from a partial history window. Actual chat
+turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
+
+Opening a thread retains known feed counts/roster status and the thread header's
+control positions. Cold history reads show a compact loading state, not an empty
+chat; warm recovery retains its transcript. Genuine disconnections still show
+Unknown. Empty live assistant rows remain mounted through early thinking/status
+updates, independently of whether reasoning text has arrived.
+
+Classic chat and Agent use the same compact, one-line, auto-growing composer.
+Model/reasoning controls remain available in classic chat and the Agent root;
+thread replies remain settings-free, inline after the messages on desktop and
+bottom-pinned with a separately scrolling transcript on mobile. `inline-flow`
+controls desktop scrolling independently of the compact `inline-reply` styling.
+Browser checks cover short/long threads, expanded drafts and reduced viewport
+height; physical iOS keyboard acceptance remains unverified. Compact sizing is the
+shared default, not an Agent-only mode.
+
+History and Agent root/preview reads request `include_compacted=true`, Hermes's
+deduplicated display transcript (active plus compaction-archived messages, not
+rewound/deleted rows). The default active-only model context can be exhausted even
+when saved older messages exist, incorrectly removing Load older after backfill.
+History keeps the 50-raw-row API contract and backfills toward 20 visible
+user/assistant turns, capped at ten pages per window. Later read failures retain
+successful pages and raw cursors. Same-chat recovery preserves an older prefix
+only when stable raw-row overlap proves the shifted cursor. These are bounded
+reads, not a guarantee of 20 turns when a single huge turn consumes the cap.
+
+See [experimental-agent-view.md](experimental-agent-view.md) for the approved
+scope, shared production ChatSurface/ChatClient architecture, multiple independent
+runtime sessions, reserved-versus-durable identity handling, stable verified
+principal ownership, separate durable application SQLite lifecycle/backups and
+synthetic-only acceptance boundaries. This explicit storage exception is additive
+to the auth-cache and push exceptions described below; no Hermes internals are
+read and no transcript database or independent identity provider is introduced.
+
 ## Mobile sidebar navigation
+
+Chat history has only Pinned and Recents sections; Recents preserves the existing
+upstream activity order without calendar buckets or a date-refresh timer. A header
+magnifier opens the existing ConversationSwitcher, retaining ⌘K / Ctrl+K and search
+behavior without a permanent sidebar input. Opening from the mobile drawer closes
+it first; dismissing the switcher restores focus to the navigation opener. The
+opt-in Agent destination uses the existing blue/indigo tokens, a small agent icon,
+chevron, hover/focus affordances and an explicit selected state.
 
 At widths up to 760px, the existing `navigationSheet` native dialog and deferred
 Teleport now host one full-height sidebar on every workspace. Bottom tabs, More

@@ -44,7 +44,7 @@ sign-in. Agora provides the chat interface.
 - Cron workspace to create/edit scheduled jobs, pause/resume, run now, delete,
   and inspect recent runs and their conversations.
 - On-demand provider quota and credit balances, with a picker for multiple providers.
-- A compact chat list grouped by date, with foreground-work and unread-reply indicators.
+- A compact chat list with only Pinned and Recents sections, with foreground-work and unread-reply indicators.
   A static terminal icon marks confirmed running background processes, separately
   from the foreground spinner; both can appear together. Waiting for input keeps
   its existing indicator. Unknown, unavailable, or disconnected process status
@@ -53,13 +53,15 @@ sign-in. Agora provides the chat interface.
   Genuine branched chats remain visible. Subagent results stay hidden even when
   Hermes is configured to include them in its own session lists.
 - Synced chat pins: use the pin icon on a chat row or in its header. Older pinned
-  chats stay above the date groups. Pins are shared by clients of the same Hermes
+  chats stay above Recents. Pins are shared by clients of the same Hermes
   endpoint/profile and exempt chats from automatic archiving. Existing browser
   pins import automatically after connection; failed imports keep their references
   visible with a retry action. See [pin migration and limits](docs/server-pins.md).
-- A conversation switcher on **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
+- A conversation switcher from the sidebar's magnifier or **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
   Enter to open, and Escape to close.
 - Expandable tool activity and background-task progress, results, and errors.
+  Subagents use a single collapsed line per task group, with active/problem counts
+  always visible and full goals, tool progress and literal results on expansion.
   Running tasks stay above the composer; finished tasks remain in the transcript.
   The existing saved delegation-result renderer predates this fix. Historical
   placement uses exact final-unit envelopes, not just a shared batch ID: early
@@ -86,8 +88,11 @@ sign-in. Agora provides the chat interface.
   Inputs clear on submission, cancellation, or disconnection. Requires Hermes's
   vault server-request hooks; this does not embed or control a browser in Agora.
 - New chats, history, rename, delete, and stop controls.
-- Reopen the last chat on launch or reload after sign-in. Explicit chat links and
-  a newer selection take priority; New chat and sign out clear the remembered chat.
+- Agent is the default landing view at `/` after sign-in on a verified stable
+  endpoint/principal/profile scope. Home Screen launches explicitly open Agent
+  instead of restoring the last chat. Explicit chat/thread links and classic
+  **Chat** navigation remain available. Explicit classic launches retain last-chat
+  restoration; New chat and sign out clear the remembered chat.
 - **Steer** a running turn with text from the composer, or press Enter on desktop. Hermes
   accepts the guidance without interrupting the turn and applies it when safe;
   a compression race can queue it for a later turn. Images and approval prompts
@@ -101,6 +106,14 @@ sign-in. Agora provides the chat interface.
   The operator must provision stable VAPID keys; see
   [Web Push setup, privacy and delivery limits](docs/push.md). Desktop-only reply
   notifications remain the open-and-connected fallback, without duplicate push.
+- **Agent**: the default channel of independent asks,
+  each backed by a real Hermes chat. Desktop side threads and mobile full-screen
+  threads use the existing rich chat controls. It enables automatically whenever
+  its stable scope is verified, ignoring the old local opt-in preference; there is
+  no Settings checkbox or disabling toggle. Confirmed Agent members stay separate
+  from ordinary chat lists; explicit chat links and **Open chat** retain classic
+  access. Requires the Node bridge and a verified stable login; missing stable
+  scope falls back to classic chat. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
   Mobile uses one full-height left sidebar, opened by the top-left menu in every
   workspace. New chat, chat search/history/pins and activity, Results, Memory,
@@ -170,6 +183,7 @@ Hermes's grants remain valid. Desktop packaging is not implemented yet.
 | `AGORA_PUBLIC_ORIGIN` | Optional canonical HTTPS origin, e.g. `https://agora.example.com`. Enables hosted bridge login; requires the Hermes callback allowlist change. Omit for laptop mode. |
 | `AGORA_PUSH_VAPID_FILE` | Runtime path to private stable VAPID JSON (`publicKey`, `privateKey`, `subject`). Unset disables background Web Push. See [setup](docs/push.md). |
 | `AGORA_PORT` | Port for `agora-start`; defaults to `5173`. |
+| `AGORA_APP_DB` | Durable Agent references, cached thread titles/timestamps/counts and read watermarks—not transcripts. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Back this file up separately; do not treat it as an auth cache. |
 | `AGORA_SESSION_DB` | SQLite login-session cache path for the Node bridge (including Vite development). Defaults to `$XDG_STATE_HOME/agora/sessions.sqlite`, or `~/.local/state/agora/sessions.sqlite` if unset. Set `:memory:` to disable disk persistence. |
 | `AGORA_SESSION_IDLE_SECONDS` | Positive integer rolling idle limit; defaults to `2592000` (30 days). Authenticated HTTP activity renews the limit and cookie lifetime. |
 | `HERMES_TARGET` | Development proxy target when `HERMES_ENDPOINT` is omitted; defaults to `http://127.0.0.1:8080`. |
@@ -216,8 +230,11 @@ Open the same local URL. This serves `dist/` without development hot reload.
 `HERMES_ENDPOINT` is read at startup, so changing the server does not require a
 new build. Changing `VITE_HERMES_PROFILE` does.
 
-Thinking appears as a collapsible item in the conversation. Open it to read the
-reasoning text or summaries Hermes provides; some providers do not expose a trace.
+Tool calls and any reasoning Hermes provides share one collapsed **Activity**
+log per assistant turn. While running, the same line shows the latest known
+operation. Open it for ordered, expandable reasoning and tool rows; progress,
+answers, images, files and previews stay in the conversation. Some providers do
+not expose reasoning.
 
 Context compression shows a pinned spinner above the message box, including when
 you run `/compress`. It clears when Hermes finishes or resumes normal work.
@@ -333,11 +350,13 @@ The module enables `services.agora.sessionPersistence` by default and uses
 `/var/lib/agora/sessions.sqlite`, managed by systemd's `StateDirectory=agora`
 with mode `0700`. `DynamicUser`, the existing sandbox, and `UMask=0077` remain
 in place. Set `services.agora.sessionPersistence = false` for `:memory:` storage
-without a managed state directory. `services.agora.sessionIdleSeconds` accepts
+while retaining a managed state directory for durable Agent metadata. `services.agora.sessionIdleSeconds` accepts
 a positive integer and defaults to `2592000` (30 days); for example,
 `services.agora.sessionIdleSeconds = 3600` sets a one-hour rolling idle limit.
-Treat the state directory as a disposable credential cache, not ordinary backup
-data.
+Treat `sessions.sqlite` as a disposable credential cache, excluded from ordinary
+backups. Selectively back up `application.sqlite`, the durable Agent reference/order
+file; never discard it during routine authentication-cache cleanup. See
+[Agent storage lifecycle](docs/experimental-agent-view.md#durable-application-metadata).
 
 Exports are `packages.<system>.default` (also named `agora`) and
 `nixosModules.default` (also named `agora`). The implementations remain in
@@ -439,11 +458,12 @@ Sign-in stays in Agora's existing flow; image previews and downloads are unchang
 Agora keeps access/refresh tokens in the bridge's server-side session cache. Drafts,
 transcripts, and unread markers are not persisted in browser storage. Hermes
 retains saved conversation history.
-Only the last-opened chat's stored ID and profile are remembered locally, scoped
+Only the last-opened classic chat's stored ID and profile are remembered locally, scoped
 to the resolved Hermes endpoint, launch profile, and authenticated principal IDs
 (or the ungated dashboard). No titles, messages or tokens are saved. If scope or
 principal metadata is unavailable, local restoration is skipped; explicit chat
-links still work. A missing chat clears the reference; temporary failures retain
+links still work. On supported scopes a fresh `/` opens Agent instead of restoring
+that reference; explicit classic navigation remains available. A missing chat clears the reference; temporary failures retain
 it for a later reload or reconnect without blocking the chat list.
 
 Losing a connection does not stop an agent. Agora recovers history and runtime

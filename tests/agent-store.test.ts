@@ -1,0 +1,78 @@
+// @vitest-environment node
+import { afterEach, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { AgentStore, agentOwner } from '../server/agent-store'
+
+it('persists summary metadata and monotonic read markers without retaining response fields', () => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-summary-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  let store = new AgentStore(path)
+  expect(store.add('owner', 'work', 'chat')).toMatchObject({ readThrough: 0, latestReplyId: 0, unread: false, replyCount: null, cachedAt: 0 })
+  store.saveSummary('owner', 'work', 'chat', { title: 'Hermes title', updated: 1700000000000, replyCount: 3, latestReplyId: 8, assistantIds: [2, 8], cachedAt: 100 })
+  expect(store.get('owner', 'work', 'chat')).toMatchObject({ unread: true, unreadKey: 'row-2' })
+  store.markRead('owner', 'work', 'chat', 20)
+  store.markRead('owner', 'work', 'chat', 1)
+  store.saveSummary('owner', 'work', 'chat', { title: 'New title', replyCount: 4, latestReplyId: 12, assistantIds: [2, 8, 12], cachedAt: 200 })
+  store.close(); store = new AgentStore(path)
+  expect(store.get('owner', 'work', 'chat')).toMatchObject({ title: 'New title', readThrough: 20, latestReplyId: 12, unread: false, cachedAt: 200 })
+  expect(store.get('other', 'work', 'chat')).toBeUndefined()
+  expect(store.get('owner', 'other', 'chat')).toBeUndefined()
+  store.close()
+})
+
+it('migrates legacy references additively and baselines their existing assistant replies once', () => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-legacy-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  const legacy = new DatabaseSync(path)
+  legacy.exec(`CREATE TABLE agent_references (sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL, stored_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(owner, profile, stored_id)) STRICT;
+    INSERT INTO agent_references VALUES(17, 'owner', 'work', 'legacy', 123);`)
+  legacy.close()
+  let store = new AgentStore(path)
+  expect(store.get('owner', 'work', 'legacy')).toMatchObject({ order: 17, created: 123, readThrough: 0 })
+  store.saveSummary('owner', 'work', 'legacy', { replyCount: 1, latestReplyId: 20, assistantIds: [20], cachedAt: 100 })
+  expect(store.get('owner', 'work', 'legacy')).toMatchObject({ readThrough: 20, unread: false })
+  store.close(); store = new AgentStore(path)
+  store.saveSummary('owner', 'work', 'legacy', { replyCount: 3, latestReplyId: 30, assistantIds: [20, 30], cachedAt: 200 })
+  expect(store.get('owner', 'work', 'legacy')).toMatchObject({ readThrough: 20, unread: true, unreadKey: 'row-30' })
+  store.close()
+  const database = new DatabaseSync(path)
+  expect(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name)).toEqual(['agent_references'])
+  const fields = database.prepare('PRAGMA table_info(agent_references)').all().map(row => row.name)
+  expect(fields).not.toEqual(expect.arrayContaining(['content', 'messages', 'prompt', 'credentials']))
+  database.close()
+  expect(readFileSync(path).toString()).not.toContain('PRIVATE ROOT')
+})
+
+const directories: string[] = []
+afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
+it('opens the newest bounded chronological window and pages older references without duplicates', () => {
+  const store = new AgentStore(':memory:')
+  for (let index = 1; index <= 45; index++) store.add('owner', 'work', `chat-${index}`)
+  const newest = store.list('owner', 'work', 0)
+  expect(newest.entries.map(row => row.id)).toEqual(Array.from({ length: 40 }, (_, index) => `chat-${index + 6}`))
+  expect(newest.hasMore).toBe(true)
+  const older = store.list('owner', 'work', newest.entries[0]!.order)
+  expect(older.entries.map(row => row.id)).toEqual(['chat-1', 'chat-2', 'chat-3', 'chat-4', 'chat-5'])
+  expect(older.hasMore).toBe(false)
+  store.close()
+})
+it('keeps reference order across restart and new logins while separating verified principals, endpoints and profiles', () => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-agent-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  const owner = agentOwner('https://hermes.test/', { provider: 'oidc', user_id: 'alice', org_id: 'family' })
+  let store = new AgentStore(path)
+  store.add(owner, 'work', 'first')
+  store.add(owner, 'work', 'second')
+  store.add(owner, 'work', 'first')
+  store.close()
+  store = new AgentStore(path)
+  expect(store.list(agentOwner('https://hermes.test/', { provider: 'oidc', user_id: 'alice', org_id: 'family' }), 'work', 0).entries.map(row => row.id)).toEqual(['first', 'second'])
+  expect(store.list(agentOwner('https://hermes.test/', { provider: 'oidc', user_id: 'bob', org_id: 'family' }), 'work', 0).entries).toEqual([])
+  expect(store.list(agentOwner('https://other.test/', { provider: 'oidc', user_id: 'alice', org_id: 'family' }), 'work', 0).entries).toEqual([])
+  expect(store.list(owner, 'default', 0).entries).toEqual([])
+  expect(() => agentOwner('https://hermes.test/', { display_name: 'alice' })).toThrow(/principal/i)
+  store.close()
+})

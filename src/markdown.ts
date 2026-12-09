@@ -4,6 +4,12 @@ import { fileReference, imageSource } from './hermes/media'
 
 const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true })
 const previewMarkdown = new MarkdownIt({ html: false })
+export function markdownExcerpt(text: string): string {
+  return previewMarkdown.parse(text.slice(0, 10000), {}).flatMap(block => {
+    if (block.type === 'inline') return (block.children || []).map(token => ['text', 'code_inline', 'image'].includes(token.type) ? token.content : ' ')
+    return ['fence', 'code_block'].includes(block.type) ? [block.content] : []
+  }).join(' ').replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim().slice(0, 360)
+}
 export function previewPath(path: string): boolean {
   return /^(?:\/(?!\/)|~\/).+\.html?$/i.test(path)
     && !/[\u0000-\u001f\u007f-\u009f<>"'\\%?#]/.test(path)

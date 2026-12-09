@@ -16,7 +16,9 @@ desktop packaging is deferred.
 - Session list ordered by recent activity, with loading, empty, and error states
   and a way to load more. New chat, open/resume, rename, and confirmed delete.
   Show a running indicator and distinguish sessions waiting for input.
-  Native Hermes pins keep chats above date groups and sync across clients of the
+  Use only Pinned and Recents sections, preserving recent-activity order. Search
+  opens from a header magnifier or ⌘K / Ctrl+K rather than a permanent search field.
+  Native Hermes pins keep chats above Recents and sync across clients of the
   same endpoint/profile (not per-login isolation). Existing local references migrate
   additively with per-entry confirmation and visible pending/retry state; see
   [migration and archive semantics](server-pins.md).
@@ -55,8 +57,10 @@ desktop packaging is deferred.
 - Login/logout and a clear expired-session state. Preserve the selected chat
   across login and reload using its URL, or a browser-local stored-ID/profile
   reference scoped to the resolved endpoint, launch profile and available
-  authenticated principal IDs. Explicit links and newer user choices win over
-  automatic restoration. New chat, selected-chat deletion and explicit logout
+  authenticated principal IDs for classic fallback. A fresh `/` lands on Agent
+  when its stable endpoint/principal/profile scope is verified. Explicit chat
+  links and newer user choices win over automatic landing/restoration. New chat,
+  selected-chat deletion and explicit logout
   clear the remembered selection; temporary connection failures do not.
   Completed bridge logins survive process restarts through a disposable
   server-side SQLite cache with a rolling 30-day idle limit by default.
@@ -102,6 +106,31 @@ Use Hermes's configured model and agent settings. While a turn is active, expose
 text-only steering through `session.steer`; keep Stop available. Do not silently
 fall back to a new prompt or retry an uncertain steer. Still handle busy
 states returned by Hermes, including work started from another client.
+
+## Default Agent channel
+
+Agent is automatically enabled on a verified stable endpoint/principal/profile
+scope and is the default landing view for a fresh `/`, ignoring any old local
+opt-in preference. There is no Settings checkbox or disabling toggle. It does not
+change or classify existing classic chats. Each root ask is an independent
+ordinary Hermes chat. Confirmed Agent members are excluded from Pinned, Recents
+and the ordinary chat switcher; explicit chat links, thread **Open chat**, and
+classic **Chat** navigation remain available. Followups, Stop and input
+requests stay bound to that chat. Desktop side threads and mobile full-screen
+threads reuse the rich chat surface and existing sidebar. The Node bridge and
+verified stable scope are required; missing scope or unsupported installations
+fall back to classic chat without reclassifying history. Durable
+principal/endpoint/profile-scoped metadata includes reference/order, cached Hermes
+titles and timestamps, proven reply counts, and monotonic read watermarks. This
+owner-approved storage exception is separate from disposable authentication data;
+no prompts, responses, tools or transcript copies are stored. Cached feed rows
+render without loading each chat's messages, then refresh in the background.
+Unread replies use dots and bold reply links, with a New divider in the thread.
+Only the visible thread following the latest messages is marked read; read state
+survives reloads and is shared by devices in that same authenticated scope.
+Hermes titles are cached, never rewritten to classify chats. For later/save stays
+out of scope. Older bridges retain the bounded preview/session-local fallback.
+See [contracts, lifecycle and evidence](experimental-agent-view.md).
 
 ## Deferred
 

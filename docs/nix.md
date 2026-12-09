@@ -167,7 +167,15 @@ uses only the Agora origin, so neither proxy needs CORS headers or Origin rewrit
 The bridge uses Secure, HttpOnly, host-only session/login cookies in hosted mode.
 The default cache at `/var/lib/agora/sessions.sqlite` contains plaintext tokens
 and notification metadata, not conversations. Protect it and exclude it from
-normal backups. With persistence disabled, process restarts lose logins and push
+normal backups. The separate durable Agent placement database is
+`/var/lib/agora/application.sqlite` (`AGORA_APP_DB`). Back up that application file
+selectively with Agora stopped or SQLite's consistent backup facility; do not
+include the plaintext login cache. The module retains `StateDirectory=agora`
+even with `sessionPersistence=false`, because that option only disables auth/push
+persistence, not durable Agent references. Deleting a login cache, logging out or
+hiding Agent never removes its application data. See
+[Agent storage lifecycle](experimental-agent-view.md#durable-application-metadata).
+With auth persistence disabled, process restarts lose logins and push
 registrations. Run a single process: active sockets and observers are not shared
 between replicas. Logout clears the Agora session, sockets and push registrations;
 it does not revoke your provider SSO session or sign out the Hermes dashboard.

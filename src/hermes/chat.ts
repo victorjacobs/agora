@@ -13,6 +13,7 @@ import { anchorFinishedTasks, reconcileTasks, taskEvent, taskRunning, type Backg
 import { HermesApi, HttpError } from './api'
 import { ConnectionLost, Gateway } from './gateway'
 import { historyMessages, mergeHistory, restoreInflight } from './transcript'
+import { historyWindow, retainHistory, type HistoryWindow } from './history-window'
 import type { ActiveSession, Approval, Connection, GatewayEvent, HistoryPage, Message, ServerRequest, SessionRow, Snapshot } from './types'
 
 export function initialState() {
@@ -22,6 +23,9 @@ export function initialState() {
     bridgeMode: false,
     endpoint: '',
     identity: '',
+    principal: '',
+    launchProfile: '',
+    submission: 'none' as 'none' | 'accepted' | 'unknown' | 'rejected',
     error: '',
     listError: '',
     searchQuery: '',
@@ -83,7 +87,10 @@ export interface ChatLocation {
   select(id: string): void
 }
 
+export interface ChatScope { endpoint: string; principal: string; profile: string }
+
 export class ChatClient {
+  private isolatedScope?: Readonly<ChatScope>
   private lastChat = new LastChat()
   private restorePending = true
   private settingsMutation = false
@@ -122,6 +129,11 @@ export class ChatClient {
   private commandOutputs = new Map<string, Array<{ message: Message; after?: Message }>>()
   private uncertain = new Set<string>()
   private configuredProfile?: string
+  private loadedHistory?: { scope: string; window: HistoryWindow }
+
+  private historyScope(id = this.state.selected, profile = this.state.profile) {
+    return JSON.stringify([this.state.endpoint, this.state.principal, this.state.launchProfile, id, profile])
+  }
 
   constructor(
     public state: ChatState,
@@ -137,7 +149,10 @@ export class ChatClient {
         window.history.replaceState(null, '', url.pathname + url.search)
       },
     },
+    private options: { isolated?: boolean; expectedScope?: ChatScope; detailsActive?: () => boolean } = {},
   ) {
+    this.restorePending = !options.isolated
+    if (options.isolated && options.expectedScope) this.isolatedScope = Object.freeze({ ...options.expectedScope })
     this.gateway.onEvent = event => this.receiveEvent(event)
     this.gateway.onRequest = request => {
       if (this.recovering) this.bufferedRequests.push(request)
@@ -161,7 +176,23 @@ export class ChatClient {
     }
   }
 
-  async start(profile?: string) {
+  private scopeUsable(profile = this.state.profile) {
+    if (!this.options.isolated) return true
+    const scope = this.isolatedScope
+    return !this.stopped && Boolean(scope && scope.endpoint === this.state.endpoint && scope.principal === this.state.principal && scope.profile === profile && scope.profile === this.state.launchProfile)
+  }
+
+  private rejectChangedScope() {
+    this.dispose()
+    this.state.connection = 'expired'
+    this.state.error = 'Your Hermes scope changed. Reopen Agent view in the current account.'
+    this.state.messages = []; this.state.requests = []; this.state.approvals = []
+    this.state.tasks = []; this.state.processes = []; this.state.images = []; this.state.draft = ''
+    this.state.runtime = ''; this.state.selected = ''
+  }
+
+  async start(profile?: string, options: { restoreLastChat?: boolean } = {}) {
+    this.restorePending &&= options.restoreLastChat !== false
     this.configuredProfile = profile || undefined
     this.state.profile = this.configuredProfile
     this.state.selected = this.location.selected()
@@ -201,16 +232,20 @@ export class ChatClient {
     const selection = this.selectionGeneration
 
     try {
-      if (!this.state.endpoint) {
+      let resolvedEndpoint = this.state.endpoint
+      if (!this.state.endpoint || this.options.isolated) {
+        if (this.options.isolated) resolvedEndpoint = ''
         try {
           const configuration = await this.api.request<{ mode?: string; endpoint?: string }>('/api/agora/connection')
           if (connectionGeneration !== this.connectionGeneration || this.stopped) return
           this.state.bridgeMode = configuration.mode === 'local' || configuration.mode === 'hosted'
-          this.state.endpoint = configuration.endpoint || (this.state.bridgeMode ? '' : this.location.origin)
+          resolvedEndpoint = configuration.endpoint || (this.state.bridgeMode ? '' : this.location.origin)
+          if (!this.options.isolated) this.state.endpoint = resolvedEndpoint
         } catch (error) {
           if (connectionGeneration !== this.connectionGeneration || this.stopped) return
           // Only a missing bridge route confirms a direct same-origin installation.
-          if (error instanceof HttpError && error.status === 404) this.state.endpoint = this.location.origin
+          if (error instanceof HttpError && error.status === 404) resolvedEndpoint = this.location.origin
+          if (!this.options.isolated) this.state.endpoint = resolvedEndpoint
         }
       }
       const status = await this.api.request<{ auth_required: boolean }>('/api/status')
@@ -228,7 +263,7 @@ export class ChatClient {
       } else this.state.identity = 'Hermes dashboard'
       if (connectionGeneration !== this.connectionGeneration) return
       let launchProfile = this.configuredProfile || ''
-      this.lastChat.scope(this.state.endpoint, launchProfile, principal)
+      this.lastChat.scope(this.options.isolated ? '' : this.state.endpoint, launchProfile, principal)
       if (!launchProfile && this.state.endpoint && principal) {
         try {
           const active = await this.api.request<{ current?: string }>('/api/profiles/active')
@@ -238,8 +273,17 @@ export class ChatClient {
         }
       }
       if (connectionGeneration !== this.connectionGeneration || this.stopped) return
-      this.lastChat.scope(this.state.endpoint, launchProfile, principal)
+      this.lastChat.scope(this.options.isolated ? '' : this.state.endpoint, launchProfile, principal)
 
+      if (this.options.isolated) {
+        if (!resolvedEndpoint || !principal || !launchProfile) throw new Error('Agent scope could not be verified. Reconnect before using this chat.')
+        const verified = { endpoint: resolvedEndpoint, principal, profile: launchProfile }
+        if (this.isolatedScope && (this.isolatedScope.endpoint !== resolvedEndpoint || this.isolatedScope.principal !== principal || this.isolatedScope.profile !== launchProfile)) { this.rejectChangedScope(); return }
+        this.isolatedScope ||= Object.freeze(verified)
+      }
+      this.state.endpoint = resolvedEndpoint
+      this.state.principal = principal
+      this.state.launchProfile = launchProfile
       const url = new URL('/api/ws', this.location.origin)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
       await this.gateway.connect(url.href, ticket)
@@ -260,7 +304,10 @@ export class ChatClient {
         }
       }
       if (connectionGeneration !== this.connectionGeneration || this.state.connection !== 'ready') return
-      this.activeTimer = setInterval(() => { void this.refreshActiveSessions(); void this.refreshTasks(); void this.refreshProcesses() }, 5000)
+      this.activeTimer = setInterval(() => {
+        void this.refreshActiveSessions()
+        if (!this.options.isolated || this.options.detailsActive?.()) { void this.refreshTasks(); void this.refreshProcesses() }
+      }, 5000)
       this.attempts = 0
       if (this.state.searchQuery.trim()) this.searchConversations(this.state.searchQuery)
     } catch (error) {
@@ -321,6 +368,7 @@ export class ChatClient {
   }
 
   async refreshSessions(more = false) {
+    if (this.options.isolated) return
     if (this.state.listLoading) return
     const connectionGeneration = this.connectionGeneration
     this.state.listLoading = true
@@ -431,6 +479,7 @@ export class ChatClient {
   }
 
   async chooseModel(choice: ModelChoice, confirmed = false) {
+    if (!this.scopeUsable()) return
     const provider = this.state.modelProviders.find(provider => provider.slug === choice.provider)
     if (!provider?.models.includes(choice.model) || provider.authenticated === false || provider.unavailable_models?.includes(choice.model)) return
     if (confirmed && (!this.state.modelConfirmation || this.state.modelConfirmation.model !== choice.model || this.state.modelConfirmation.provider !== choice.provider)) return
@@ -465,6 +514,7 @@ export class ChatClient {
   }
 
   async chooseReasoning(effort: string) {
+    if (!this.scopeUsable()) return
     if (!reasoningEfforts.includes(effort)) return
     const generation = await this.ensureSettingsSession()
     if (!this.settingsSelectionCurrent(generation)) return
@@ -610,6 +660,7 @@ export class ChatClient {
   }
 
   private async refreshActiveSessions() {
+    if (this.options.isolated) return
     if (this.stopped || !['ready', 'recovering'].includes(this.state.connection)) return
     const generation = this.connectionGeneration
     if (this.activeRequestGeneration === generation) return
@@ -793,6 +844,7 @@ export class ChatClient {
   }
 
   async open(id: string, profile = this.configuredProfile, restoring = false) {
+    if (!this.scopeUsable(profile)) return
     if (['expired', 'reconnecting', 'connecting', 'closed'].includes(this.state.connection)) return
     this.restorePending = false
     this.taskCache.set(this.taskScope(), this.state.tasks)
@@ -802,7 +854,13 @@ export class ChatClient {
     this.drafts.set(this.state.selected, this.state.draft)
     this.imageDrafts.set(JSON.stringify([this.state.selected, this.state.profile]), this.state.images)
     const generation = ++this.selectionGeneration
+    const connection = this.connectionGeneration
+    const { endpoint, principal, launchProfile } = this.state
+    const ownsHistory = () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && endpoint === this.state.endpoint && principal === this.state.principal && launchProfile === this.state.launchProfile
+      && this.state.profile === profile && this.scopeUsable(profile)
     const previousId = this.state.selected
+    const previousHistory = previousId === id && this.loadedHistory?.scope === this.historyScope(id, profile) ? this.loadedHistory.window : undefined
     this.state.selected = id
     this.state.profile = profile
     this.state.tasks = this.taskCache.get(this.taskScope()) || []
@@ -854,7 +912,10 @@ export class ChatClient {
           }
         } else page = await this.api.history(stored, profile)
       }
-      if (generation !== this.selectionGeneration) return
+      if (!ownsHistory()) return
+      let window = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory)
+      if (!window) return
+      if (window.error instanceof HttpError && window.error.status === 401) throw window.error
       let snapshot = await this.gateway.request<Snapshot>('session.resume', {
         source: 'desktop',
         session_id: page.session_id, profile: page.profile || profile,
@@ -865,7 +926,11 @@ export class ChatClient {
         if (pass >= 3) throw new Error('Hermes is changing too quickly to recover. Retry when the turn settles.')
         this.buffered = []
         page = await this.api.history(snapshot.stored_session_id || page.session_id, page.profile || profile)
-        if (generation !== this.selectionGeneration) return
+        if (!ownsHistory()) return
+        const refreshed = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory)
+        if (!refreshed) return
+        window = refreshed
+        if (window.error instanceof HttpError && window.error.status === 401) throw window.error
         snapshot = await this.gateway.request<Snapshot>('session.resume', {
           source: 'desktop',
           session_id: page.session_id, profile: page.profile || profile, omit_messages: true,
@@ -876,21 +941,23 @@ export class ChatClient {
       const eventBoundary = this.buffered.length
       const requestBoundary = this.bufferedRequests.length
       const stored = snapshot.stored_session_id || snapshot.info.stored_session_id || page.session_id
+      if (previousHistory && page.session_id === stored && page.profile === profile) window = retainHistory(previousHistory, window)
+      this.loadedHistory = { scope: this.historyScope(stored, page.profile || profile), window }
       this.state.selected = stored
       this.state.runtime = snapshot.session_id
       this.state.profile = page.profile || profile
       this.state.images = this.imageDrafts.get(JSON.stringify([stored, this.state.profile])) || []
       this.applyModelInfo(snapshot.info)
       this.state.title = snapshot.info.title || this.state.title
-      this.state.messages = this.restoreCommandOutputs(restoreReasoning(restoreInflight(historyMessages(page), snapshot), this.reasoningCache.get(JSON.stringify([stored, this.state.profile])) || []), stored, this.state.profile)
+      this.state.messages = this.restoreCommandOutputs(restoreReasoning(restoreInflight(window.messages, snapshot), this.reasoningCache.get(JSON.stringify([stored, this.state.profile])) || []), stored, this.state.profile)
       this.state.tasks = anchorFinishedTasks(this.state.tasks, this.state.messages)
       this.taskCache.set(this.taskScope(), this.state.tasks)
-      this.state.historyOffset = page.pagination.returned
+      this.state.historyOffset = window.offset
       this.state.running = Boolean(snapshot.running ?? snapshot.info.running)
       this.state.messages = this.restoreProcessResults(this.state.messages, this.taskScope())
-      this.state.hasOlder = page.pagination.returned === page.pagination.limit
+      this.state.hasOlder = window.hasOlder
       this.state.activity = this.state.running ? 'Hermes is working' : ''
-      this.state.error = snapshot.inflight?.error || ''
+      this.state.error = snapshot.inflight?.error || (window.error ? errorMessage(window.error) : '')
       this.state.approvals = snapshot.pending_approval ? [snapshot.pending_approval] : []
       this.state.requests = (snapshot.open_requests || []).filter(request => this.matchesRequest(request))
       const approvals = await this.gateway.request<{ approvals: Approval[] }>('approval.pending', {
@@ -942,7 +1009,7 @@ export class ChatClient {
   }
 
   async newChat() {
-    if (this.state.connection !== 'ready' || this.state.sending || this.state.actionPending) return
+    if (!this.scopeUsable() || this.state.connection !== 'ready' || this.state.sending || this.state.actionPending) return
     this.restorePending = false
     this.lastChat.write()
     this.location.select('')
@@ -998,7 +1065,7 @@ export class ChatClient {
   }
 
   async commands() {
-    if (this.state.connection !== 'ready') throw new Error('Connect to Hermes to load commands.')
+    if (!this.scopeUsable() || this.state.connection !== 'ready') throw new Error('Connect to Hermes to load commands.')
     return commandCatalog(this.gateway, this.state.runtime, this.state.profile)
   }
 
@@ -1097,6 +1164,7 @@ export class ChatClient {
     const images = [...this.state.images]
     const paths: string[] = []
     let submitted = false
+    this.state.submission = 'none'
     try {
       for (const image of images) {
         const result = await this.gateway.request<{ attached?: boolean; path?: string }>('image.attach_bytes', {
@@ -1111,9 +1179,11 @@ export class ChatClient {
       }
       if (generation !== this.selectionGeneration) throw new Error('Chat changed before the message was sent.')
       this.state.running = true
-      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: display, ...(images.length ? { images: images.map(image => image.dataUrl) } : {}) })
+      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: display, timestamp: Date.now() / 1000, ...(images.length ? { images: images.map(image => image.dataUrl) } : {}) })
       submitted = true
       const result = await this.gateway.request<{ status?: string }>('prompt.submit', { session_id: runtime, profile, text })
+      if (this.options.isolated && result?.status !== 'streaming') throw new ConnectionLost()
+      this.state.submission = 'accepted'
       this.drafts.set(selected, '')
       this.imageDrafts.delete(JSON.stringify([selected, profile]))
       if (this.state.selected === selected && this.state.profile === profile) this.state.images = this.state.images.filter(image => !images.some(sent => sent.id === image.id))
@@ -1122,6 +1192,7 @@ export class ChatClient {
       if (this.state.profile) this.lastChat.write({ id: selected, profile: this.state.profile })
       if (result.status && result.status !== 'streaming') this.state.activity = `Hermes accepted the prompt (${result.status}).`
     } catch (error) {
+      this.state.submission = error instanceof ConnectionLost ? 'unknown' : 'rejected'
       if (!(error instanceof ConnectionLost)) {
         for (const path of paths) {
           try { await this.gateway.request('image.detach', { session_id: runtime, profile, path }) }
@@ -1146,7 +1217,7 @@ export class ChatClient {
   }
 
   canSteer() {
-    return this.state.connection === 'ready' && !!this.state.runtime && !!this.state.draft.trim() && this.state.running &&
+    return this.scopeUsable() && this.state.connection === 'ready' && !!this.state.runtime && !!this.state.draft.trim() && this.state.running &&
       !this.state.images.length && !this.state.compressing && !this.state.readingImages && !this.state.sending &&
       !this.state.actionPending && !this.state.settingsPending && !this.state.uncertain &&
       !this.state.approvals.length && !this.state.requests.length
@@ -1157,6 +1228,7 @@ export class ChatClient {
     const selected = this.state.selected, runtime = this.state.runtime, profile = this.state.profile
     const generation = this.selectionGeneration
     const draft = this.state.draft, text = draft.trim()
+    const timestamp = Date.now() / 1000
     this.state.sending = true
     this.state.error = ''
     try {
@@ -1168,7 +1240,7 @@ export class ChatClient {
       if (this.drafts.get(selected) === draft) this.drafts.set(selected, '')
       if (this.state.selected === selected && this.state.profile === profile && this.state.draft === draft) this.state.draft = ''
       if (generation !== this.selectionGeneration) return
-      this.state.messages.push({ key: `steer-${crypto.randomUUID()}`, role: 'user', kind: 'steer', text })
+      this.state.messages.push({ key: `steer-${crypto.randomUUID()}`, role: 'user', kind: 'steer', text, timestamp })
       this.state.activity = 'Steer accepted by Hermes.'
     } catch (error) {
       if (error instanceof ConnectionLost) {
@@ -1183,9 +1255,15 @@ export class ChatClient {
   }
 
   canSend() {
-    return this.state.connection === 'ready' && Boolean(this.state.runtime && (this.state.draft.trim() || this.state.images.length)) &&
+    return this.scopeUsable() && this.state.connection === 'ready' && Boolean(this.state.runtime && (this.state.draft.trim() || this.state.images.length)) &&
       !this.state.running && !this.state.compressing && !this.state.readingImages && !this.state.sending && !this.state.actionPending && !this.state.settingsPending && !this.state.modelConfirmation && !this.state.uncertain &&
       !this.state.approvals.length && !this.state.requests.length
+  }
+
+  quarantineUncertain(id = this.state.selected, profile = this.state.profile) {
+    if (!id) return
+    this.uncertain.add(id)
+    if (this.state.selected === id && this.state.profile === profile) this.state.uncertain = true
   }
 
   acknowledgeUncertain() {
@@ -1268,7 +1346,7 @@ export class ChatClient {
   }
 
   private async action(method: string, params: Record<string, unknown>, apply?: (result: unknown) => void, failureMessage?: string) {
-    if (this.state.connection !== 'ready' || this.state.actionPending) return
+    if (!this.scopeUsable() || this.state.connection !== 'ready' || this.state.actionPending) return
     const generation = this.selectionGeneration
     this.state.actionPending = true
     this.state.error = ''
@@ -1281,40 +1359,71 @@ export class ChatClient {
   }
 
   async older() {
-    if (!this.state.hasOlder || this.state.olderLoading || this.state.connection !== 'ready') return
+    if (!this.scopeUsable() || !this.state.hasOlder || this.state.olderLoading || this.state.connection !== 'ready') return
     const generation = this.selectionGeneration
+    const connection = this.connectionGeneration
     const id = this.state.selected
+    const profile = this.state.profile
+    const { endpoint, principal, launchProfile } = this.state
+    const ownsHistory = () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && id === this.state.selected && profile === this.state.profile && endpoint === this.state.endpoint
+      && principal === this.state.principal && launchProfile === this.state.launchProfile && this.scopeUsable(profile)
     this.state.olderLoading = true
     try {
-      const page = await this.api.history(id, this.state.profile, this.state.historyOffset)
-      if (generation !== this.selectionGeneration) return
-      if (page.session_id !== id) { await this.open(id, this.state.profile); return }
-      this.state.messages = mergeHistory(historyMessages(page), this.state.messages)
+      const page = await this.api.history(id, profile, this.state.historyOffset)
+      if (!ownsHistory()) return
+      if (page.session_id !== id) { await this.open(id, profile); return }
+      if (page.profile !== profile) throw new Error('Chat profile changed while loading. Reopen this chat to recover it.')
+      const window = await historyWindow(page, (id, profile, offset) => this.api.history(id, profile, offset), ownsHistory, [...this.state.messages])
+      if (!window) return
+      if (window.error instanceof HttpError && window.error.status === 401) throw window.error
+      this.state.messages = mergeHistory(window.messages, this.state.messages)
       this.state.messages = this.restoreProcessResults(this.state.messages, this.taskScope())
       this.state.tasks = anchorFinishedTasks(this.state.tasks, this.state.messages)
       this.taskCache.set(this.taskScope(), this.state.tasks)
-      this.state.historyOffset += page.pagination.returned
-      this.state.hasOlder = page.pagination.returned === page.pagination.limit
+      const previous = this.loadedHistory?.scope === this.historyScope() ? this.loadedHistory.window : undefined
+      this.loadedHistory = { scope: this.historyScope(), window: {
+        ...window, messages: mergeHistory(window.messages, previous?.messages || []),
+        rawPositions: new Map([...(previous?.rawPositions || []), ...window.rawPositions]),
+      } }
+      this.state.historyOffset = window.offset
+      this.state.hasOlder = window.hasOlder
+      if (window.error) this.state.error = errorMessage(window.error)
     } catch (error) {
-      if (generation === this.selectionGeneration && !this.handleAuth(error)) this.state.error = errorMessage(error)
-    } finally { this.state.olderLoading = false }
+      if (ownsHistory() && !this.handleAuth(error)) this.state.error = errorMessage(error)
+    } finally { if (ownsHistory()) this.state.olderLoading = false }
+  }
+
+  private mutationOwner() {
+    const generation = this.selectionGeneration, connection = this.connectionGeneration
+    const { selected, profile, endpoint, principal, launchProfile, connection: status } = this.state
+    return () => !this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration
+      && this.state.connection === status && selected === this.state.selected && profile === this.state.profile
+      && endpoint === this.state.endpoint && principal === this.state.principal && launchProfile === this.state.launchProfile
+      && this.scopeUsable(profile)
   }
 
   async rename(title: string) {
+    if (!this.scopeUsable()) return
     const id = this.state.selected
+    const current = this.mutationOwner()
     try {
-      const result = await this.api.rename(id, title, this.state.profile)
+      const result = await this.api.rename(id, title, this.state.profile, current)
+      if (!current()) return
       if (this.state.selected === id) this.state.title = result.title || 'Chat'
       await this.refreshSessions()
-    } catch (error) { if (!this.handleAuth(error)) this.state.error = errorMessage(error) }
+    } catch (error) { if (current() && !this.handleAuth(error)) this.state.error = errorMessage(error) }
   }
 
   async deleteSelected() {
+    if (!this.scopeUsable()) return
     const id = this.state.selected
     const profile = this.state.profile
     const scope = this.taskScope()
+    const current = this.mutationOwner()
     try {
-      await this.api.delete(id, profile)
+      await this.api.delete(id, profile, current)
+      if (!current()) return
       this.processRequests.delete(scope)
       this.processResults.delete(scope)
       this.processVerified.delete(scope)
@@ -1343,7 +1452,7 @@ export class ChatClient {
         void this.refreshSettings()
       }
       await this.refreshSessions()
-    } catch (error) { if (!this.handleAuth(error)) this.state.error = errorMessage(error) }
+    } catch (error) { if (current() && !this.handleAuth(error)) this.state.error = errorMessage(error) }
   }
 
   private async syncTurnPrompt(anchor: Message, optimistic?: Message) {
@@ -1360,12 +1469,14 @@ export class ChatClient {
       if (index < 0) return
       const row = page.messages.findLast(message => message.role === 'user')
       if (!row || row.display_kind === 'hidden') return
-      const prompt = historyMessages({ ...page, messages: [row] })[0]!
+      const prompt = historyMessages({ ...page, messages: [row] })[0]
+      if (!prompt) return
       if (this.state.messages.some(message => prompt.rowId !== undefined && message.rowId === prompt.rowId || message.key === prompt.key)) return
       if (optimistic && optimistic.text === prompt.text && this.state.messages.includes(optimistic)) {
         optimistic.rowId = prompt.rowId
         optimistic.kind = prompt.kind
         optimistic.metadata = prompt.metadata
+        if (prompt.timestamp !== undefined) optimistic.timestamp = prompt.timestamp
       } else this.state.messages.splice(index, 0, prompt)
     } catch (error) {
       if (!this.stopped && generation === this.selectionGeneration && connection === this.connectionGeneration && revision === this.promptSyncRevision && !this.handleAuth(error)) {
@@ -1420,7 +1531,7 @@ export class ChatClient {
         this.state.activity = ''
         this.state.running = true
         if (message?.role !== 'assistant' || !complete && message.text.trim()) {
-          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
           this.state.messages.push(message)
           message = this.state.messages.at(-1)!
         }
@@ -1437,7 +1548,7 @@ export class ChatClient {
         const previous = this.state.messages.at(-1)
         const optimistic = previous?.role === 'user' && previous.rowId === undefined ? previous : undefined
         this.state.running = true
-        const anchor: Message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+        const anchor: Message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
         this.state.messages.push(anchor)
         void this.syncTurnPrompt(anchor, optimistic)
         break
@@ -1447,7 +1558,7 @@ export class ChatClient {
         this.clearCompression()
         let message = this.state.messages.at(-1)
         if (message?.role !== 'assistant') {
-          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' }
+          message = { key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 }
           this.state.messages.push(message)
           message = this.state.messages.at(-1)!
         }
@@ -1478,9 +1589,9 @@ export class ChatClient {
         finishReasoning(this.state.messages)
         this.clearCompression()
         if (!payload.already_streamed && typeof payload.text === 'string') {
-          this.state.messages.push({ key: `interim-${crypto.randomUUID()}`, role: 'assistant', text: payload.text })
+          this.state.messages.push({ key: `interim-${crypto.randomUUID()}`, role: 'assistant', text: payload.text, timestamp: Date.now() / 1000 })
         }
-        this.state.messages.push({ key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '' })
+        this.state.messages.push({ key: `live-${crypto.randomUUID()}`, role: 'assistant', text: '', timestamp: Date.now() / 1000 })
         break
       case 'tool.start':
       case 'tool.complete': {

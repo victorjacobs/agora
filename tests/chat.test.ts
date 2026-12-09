@@ -48,6 +48,122 @@ function setup(selected = '') {
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 describe('chat recovery and session ownership', () => {
+  it.each(['', 'b'])('skips remembered-chat restoration on an Agent launch but preserves explicit selection %s', async selected => {
+    const key = 'agora.last-chat:["https://hermes.test","work","dashboard"]'
+    const saved = JSON.stringify({ id: 'a', profile: 'work' })
+    localStorage.setItem(key, saved)
+    const { chat, state, api } = setup(selected)
+    vi.spyOn(api, 'session').mockResolvedValue({ id: 'a', profile: 'work' })
+    try {
+      await chat.start('work', { restoreLastChat: false })
+      expect(state.selected).toBe(selected)
+      expect(api.session).not.toHaveBeenCalled()
+      expect(localStorage.getItem(key)).toBe(selected ? JSON.stringify({ id: selected, profile: 'work' }) : saved)
+      if (!selected) {
+        await chat.connect()
+        expect(state.selected).toBe('')
+        expect(api.history).not.toHaveBeenCalled()
+      }
+    } finally { chat.dispose() }
+  })
+  it.each(['rename', 'delete'].flatMap(method => ['principal', 'endpoint', 'profile', 'launchProfile', 'selection', 'disconnect'].map(changed => [method, changed])))('does not dispatch %s after mutation snapshot ownership changes: %s', async (method, changed) => {
+    const { chat, state, api, gateway } = setup('a')
+    await chat.start('work')
+    const pending = deferred<unknown>()
+    const request = vi.mocked(api.request).getMockImplementation()!
+    vi.mocked(api.request).mockImplementation((path, options) => path.includes('/mutation-snapshot') ? pending.promise : request(path, options))
+    const action = method === 'rename' ? chat.rename('New title') : chat.deleteSelected()
+    await vi.waitFor(() => expect(vi.mocked(api.request).mock.calls.some(([path]) => path.includes('/mutation-snapshot'))).toBe(true))
+    if (changed === 'disconnect') gateway.onDisconnect(1002)
+    else if (changed === 'selection') state.selected = 'b'
+    else state[changed as 'principal' | 'endpoint' | 'profile' | 'launchProfile'] += '-changed'
+    state.title = 'Replacement scope title'
+    state.error = ''
+    pending.resolve({ session_id: 'a', exists: true, runtime_revision: 7, runtime_generation: 2 })
+    await action
+    expect(vi.mocked(api.request).mock.calls.filter(([, options]) => ['PATCH', 'DELETE'].includes(options?.method || ''))).toHaveLength(0)
+    expect(state.title).toBe('Replacement scope title')
+    expect(state.error).toBe('')
+    chat.dispose()
+  })
+
+  it.each(['rename', 'delete'].flatMap(method => ['success', 'auth failure'].map(outcome => [method, outcome])))('does not settle %s into a replacement account after %s', async (method, outcome) => {
+    const { chat, state, api } = setup('a')
+    await chat.start('work')
+    const pending = deferred<{ ok: boolean; title: string }>()
+    if (method === 'rename') vi.spyOn(api, 'rename').mockImplementation(() => pending.promise)
+    else vi.spyOn(api, 'delete').mockImplementation(() => pending.promise)
+    const action = method === 'rename' ? chat.rename('New title') : chat.deleteSelected()
+    state.principal = 'replacement'
+    state.selected = 'b'
+    state.title = 'Replacement scope title'
+    state.error = 'Replacement status'
+    if (outcome === 'success') pending.resolve({ ok: true, title: 'Old scope title' })
+    else pending.reject(new HttpError(401, 'Old scope expired'))
+    await action
+    expect(state.selected).toBe('b')
+    expect(state.title).toBe('Replacement scope title')
+    expect(state.error).toBe('Replacement status')
+    expect(state.connection).toBe('ready')
+    chat.dispose()
+  })
+
+  it.each(['principal', 'endpoint', 'profile'])('quarantines an isolated client before any history or resume when its verified %s changes', async changed => {
+    const { state, api, gateway } = setup()
+    let principal = 'alice', endpoint = 'https://hermes.test'
+    vi.mocked(api.request).mockImplementation(async path => {
+      if (path === '/api/agora/connection') return { mode: 'local', endpoint }
+      if (path === '/api/status') return { auth_required: true }
+      if (path === '/api/auth/me') return { provider: 'oidc', user_id: principal }
+      return {}
+    })
+    const scope = { endpoint, principal: JSON.stringify(['oidc', 'alice', '']), profile: 'work' }
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true, expectedScope: scope })
+    await isolated.start('work'); await isolated.open('a', 'work')
+    state.draft = 'Alice retained draft'
+    vi.mocked(api.history).mockClear(); vi.mocked(gateway.request).mockClear(); vi.mocked(gateway.connect).mockClear()
+    if (changed === 'principal') principal = 'bob'
+    if (changed === 'endpoint') endpoint = 'https://different.test'
+    if (changed === 'profile') await isolated.start('other')
+    else await isolated.connect()
+    expect(api.history).not.toHaveBeenCalled()
+    expect(gateway.connect).not.toHaveBeenCalled()
+    expect(gateway.request).not.toHaveBeenCalled()
+    expect(state.connection).toBe('expired')
+    expect(state.principal).not.toBe(JSON.stringify(['oidc', 'bob', '']))
+    state.draft = 'Must never send'
+    await isolated.send(); await isolated.stop(); await isolated.open('a', 'work')
+    expect(gateway.request).not.toHaveBeenCalled()
+    expect(api.history).not.toHaveBeenCalled()
+    isolated.dispose()
+  })
+  it('treats a malformed Agent submit acknowledgement as unknown and retains the draft without replay', async () => {
+    const { state, api, gateway } = setup()
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true })
+    await isolated.start('work'); await isolated.newChat()
+    const request = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation(async (method, params) => method === 'prompt.submit' ? null : request(method, params))
+    state.draft = 'Keep this uncertain root'
+    await isolated.send()
+    expect(state.submission).toBe('unknown')
+    expect(state.draft).toBe('Keep this uncertain root')
+    expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(1)
+    isolated.dispose()
+  })
+  it('isolates an Agent controller from classic last-chat storage and catalog reads', async () => {
+    const { state, api, gateway } = setup()
+    localStorage.setItem('agora.last-chat:["https://hermes.test","work","dashboard"]', JSON.stringify({ id: 'a', profile: 'work' }))
+    const isolated = new ChatClient(state, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} }, { isolated: true })
+    await isolated.start('work')
+    expect(state.selected).toBe('')
+    expect(api.sessions).not.toHaveBeenCalled()
+    await isolated.newChat()
+    state.draft = 'Independent root'
+    await isolated.send()
+    expect(state.submission).toBe('accepted')
+    expect(JSON.parse(localStorage.getItem('agora.last-chat:["https://hermes.test","work","dashboard"]')!).id).toBe('a')
+    isolated.dispose()
+  })
   it('does not guess a same-origin pin scope when bridge discovery fails transiently', async () => {
     const { chat, api, state } = setup()
     vi.mocked(api.request).mockImplementation(async path => {
@@ -100,6 +216,50 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
+  it('timestamps live prompts and the first assistant phase immediately, then reconciles saved server times', async () => {
+    const { chat, state, api, gateway } = setup('a')
+    await chat.start('work')
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      state.draft = 'Timestamp this new question'
+      await chat.send()
+      const local = state.messages.at(-1)!
+      expect(local.timestamp).toBe(now / 1000)
+      expect(state.messages[0]!.timestamp).toBeUndefined()
+      const savedPrompt = deferred<HistoryPage>()
+      vi.mocked(api.history).mockReturnValueOnce(savedPrompt.promise)
+      clock.mockReturnValue(now + 1000)
+      gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 1 })
+      expect(state.messages.at(-1)?.timestamp).toBe((now + 1000) / 1000)
+      gateway.onEvent({ type: 'tool.start', session_id: 'runtime-a', seq: 2, payload: { tool_id: 'check', name: 'read_file' } })
+      const turn = conversationTimeline(state.messages, [], true).at(-1)!
+      expect(turn.kind === 'turn' && turn.turn.blocks.some(block => block.kind === 'text' && block.message.timestamp === (now + 1000) / 1000)).toBe(true)
+      clock.mockReturnValue(now + 2000)
+      gateway.onEvent({ type: 'message.delta', session_id: 'runtime-a', seq: 3, payload: { text: 'Checking the files.' } })
+      expect(state.messages.at(-1)?.timestamp).toBe((now + 2000) / 1000)
+      const user = { id: 2, role: 'user', content: 'Timestamp this new question', timestamp: (now - 500) / 1000 }
+      savedPrompt.resolve({ ...history('a'), messages: [user] })
+      await vi.waitFor(() => expect(local.rowId).toBe(2))
+      expect(local.timestamp).toBe(user.timestamp)
+      vi.mocked(api.history).mockResolvedValue({ ...history('a', 3), messages: [history('a').messages[0]!, user, { id: 3, role: 'assistant', content: 'Checking the files.', timestamp: (now + 700) / 1000 }] })
+      gateway.onEvent({ type: 'message.complete', session_id: 'runtime-a', seq: 4, payload: { text: 'Checking the files.' } })
+      await vi.waitFor(() => expect(state.messages.some(message => message.rowId === 3)).toBe(true))
+      expect(state.messages.find(message => message.rowId === 3)?.timestamp).toBe((now + 700) / 1000)
+      expect(state.messages.find(message => message.rowId === 1)?.timestamp).toBeUndefined()
+    } finally { clock.mockRestore(); chat.dispose() }
+  })
+
+  it.each(['reasoning.delta', 'message.delta', 'message.interim'])('timestamps an assistant first received through %s without a start event', async type => {
+    const { chat, state, gateway } = setup('a')
+    await chat.start('work')
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      gateway.onEvent({ type, session_id: 'runtime-a', seq: 1, payload: { text: 'New live content' } })
+      expect(state.messages.filter(message => message.role === 'assistant').every(message => message.timestamp === now / 1000)).toBe(true)
+      expect(state.messages.some(message => message.role === 'assistant')).toBe(true)
+    } finally { clock.mockRestore(); chat.dispose() }
+  })
+
   it('reconciles a local prompt echo without adding another bubble or losing image previews', async () => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')
@@ -140,15 +300,16 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
-  it('does not render hidden incoming prompts or duplicate a persisted prompt', async () => {
+  it.each(['hidden', 'internal_notification'])('does not render %s incoming prompts or duplicate a persisted prompt', async kind => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')
     vi.mocked(api.history).mockResolvedValueOnce({ ...history('a'), messages: [
       { id: 1, role: 'user', content: 'question-a' },
-      { id: 2, role: 'user', content: 'Internal wake-up', display_kind: 'hidden' },
+      { id: 2, role: 'user', content: 'Internal wake-up', display_kind: kind },
     ] })
     gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 1 })
     await Promise.resolve()
+    expect(state.error).toBe('')
     gateway.onEvent({ type: 'message.start', session_id: 'runtime-a', seq: 2 })
     await Promise.resolve()
     expect(state.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['question-a'])
@@ -175,6 +336,7 @@ describe('chat recovery and session ownership', () => {
     vi.mocked(gateway.request).mockImplementation((method, params, timeout) => method === 'session.steer' ? Promise.resolve({ status: 'queued' }) : ordinary(method, params, timeout))
     state.running = true
     state.draft = 'Check the logs first'
+    const beforeSteer = Date.now() / 1000
     expect(chat.canSend()).toBe(false)
     expect(chat.canSteer()).toBe(true)
     await chat.steer()
@@ -183,6 +345,8 @@ describe('chat recovery and session ownership', () => {
     expect(state.running).toBe(true)
     expect(state.draft).toBe('')
     expect(state.messages.at(-1)).toMatchObject({ role: 'user', kind: 'steer', text: 'Check the logs first' })
+    expect(state.messages.at(-1)?.timestamp).toBeGreaterThanOrEqual(beforeSteer)
+    expect(state.messages.at(-1)?.timestamp).toBeLessThanOrEqual(Date.now() / 1000)
     chat.dispose()
   })
   it('retains rejected steering and never falls back to another prompt', async () => {
@@ -1028,11 +1192,12 @@ describe('chat recovery and session ownership', () => {
 
   it('keeps cold terminal roster cards unanchored until pagination discovers their notices during streaming', async () => {
     const { state, api, gateway, chat } = setup('a')
-    const latest: HistoryPage = { ...history('a'), pagination: { returned: 2, offset: 0, limit: 2 }, messages: [
-      { id: 5, role: 'user', content: 'Unrelated latest question' },
-      { id: 6, role: 'assistant', content: 'Latest reply' },
+    const latest: HistoryPage = { ...history('a'), pagination: { returned: 50, offset: 0, limit: 50 }, messages: [
+      ...Array.from({ length: 48 }, (_, index) => ({ id: index + 5, role: index % 2 ? 'assistant' : 'user', content: `Recent message ${index}` })),
+      { id: 53, role: 'user', content: 'Unrelated latest question' },
+      { id: 54, role: 'assistant', content: 'Latest reply' },
     ] }
-    vi.mocked(api.history).mockImplementation(async (id, profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 2, limit: 50 }, messages: [
+    vi.mocked(api.history).mockImplementation(async (id, profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 50, limit: 50 }, messages: [
       { id: 1, role: 'user', content: 'Old question' },
       { id: 2, role: 'system', content: '[ASYNC DELEGATION COMPLETE — batch-a]\n--- RESULT ---\nSaved A results', display_kind: 'async_delegation_complete', display_metadata: { delegation_id: 'batch-a', completed_count: 1 } },
       { id: 3, role: 'assistant', content: 'Reply between batches' },
@@ -1055,7 +1220,7 @@ describe('chat recovery and session ownership', () => {
     expect(state.messages.at(-1)).toBe(assistant)
     expect(assistant.text).toBe('Streaming continued')
     expect(state.tasks.map(task => task.completedAfter?.key)).toEqual(['row-2', 'row-4'])
-    expect(conversationTimeline(state.messages, state.tasks, true).map(item => item.key)).toEqual(['row-1', 'row-2', 'row-3', 'row-4', 'row-5', 'row-6'])
+    expect(conversationTimeline(state.messages, state.tasks, true).map(item => item.key)).toEqual(['row-1', 'row-2', 'row-3', 'row-4', ...latest.messages.map(row => `row-${row.id}`)])
     expect(state.tasksBySession.get(JSON.stringify(['work', 'a']))?.map(task => task.completedAfter?.key)).toEqual(['row-2', 'row-4'])
     chat.dispose()
   })
