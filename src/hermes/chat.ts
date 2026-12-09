@@ -191,7 +191,8 @@ export class ChatClient {
     this.state.runtime = ''; this.state.selected = ''
   }
 
-  async start(profile?: string) {
+  async start(profile?: string, options: { restoreLastChat?: boolean } = {}) {
+    this.restorePending &&= options.restoreLastChat !== false
     this.configuredProfile = profile || undefined
     this.state.profile = this.configuredProfile
     this.state.selected = this.location.selected()

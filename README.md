@@ -89,9 +89,10 @@ sign-in. Agora provides the chat interface.
   vault server-request hooks; this does not embed or control a browser in Agora.
 - New chats, history, rename, delete, and stop controls.
 - Agent is the default landing view at `/` after sign-in on a verified stable
-  endpoint/principal/profile scope. Explicit chat links and classic **Chat**
-  navigation remain available. Where Agent is unsupported, classic chat retains
-  last-chat restoration; New chat and sign out clear the remembered chat.
+  endpoint/principal/profile scope. Home Screen launches explicitly open Agent
+  instead of restoring the last chat. Explicit chat/thread links and classic
+  **Chat** navigation remain available. Explicit classic launches retain last-chat
+  restoration; New chat and sign out clear the remembered chat.
 - **Steer** a running turn with text from the composer, or press Enter on desktop. Hermes
   accepts the guidance without interrupting the turn and applies it when safe;
   a compression race can queue it for a later turn. Images and approval prompts

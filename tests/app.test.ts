@@ -145,6 +145,7 @@ describe('chat interface', () => {
     expect(enable).toHaveBeenCalledOnce()
     expect(host.querySelector('[aria-label="Agent"]')).not.toBeNull()
     expect(host.querySelector<HTMLElement>('.agent-workspace')?.style.display).toBe(defaultAgent ? '' : 'none')
+    expect(vi.mocked(ChatClient.prototype.start).mock.calls[0]?.[1]).toEqual({ restoreLastChat: !defaultAgent })
     if (path.includes('thread=')) expect(open).toHaveBeenCalledWith('stored')
     host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
     await nextTick()

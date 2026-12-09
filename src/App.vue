@@ -317,7 +317,7 @@ onMounted(() => {
     }
   }
   if (view.value === 'agent' && new URLSearchParams(window.location.search).get('view') !== 'agent') updateAgentURL(true, true)
-  void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE)
+  void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE, { restoreLastChat: view.value !== 'agent' })
 
   window.addEventListener('keydown', globalKey)
   mobileMedia.addEventListener?.('change', changeMobile)

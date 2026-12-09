@@ -48,6 +48,24 @@ function setup(selected = '') {
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 describe('chat recovery and session ownership', () => {
+  it.each(['', 'b'])('skips remembered-chat restoration on an Agent launch but preserves explicit selection %s', async selected => {
+    const key = 'agora.last-chat:["https://hermes.test","work","dashboard"]'
+    const saved = JSON.stringify({ id: 'a', profile: 'work' })
+    localStorage.setItem(key, saved)
+    const { chat, state, api } = setup(selected)
+    vi.spyOn(api, 'session').mockResolvedValue({ id: 'a', profile: 'work' })
+    try {
+      await chat.start('work', { restoreLastChat: false })
+      expect(state.selected).toBe(selected)
+      expect(api.session).not.toHaveBeenCalled()
+      expect(localStorage.getItem(key)).toBe(selected ? JSON.stringify({ id: selected, profile: 'work' }) : saved)
+      if (!selected) {
+        await chat.connect()
+        expect(state.selected).toBe('')
+        expect(api.history).not.toHaveBeenCalled()
+      }
+    } finally { chat.dispose() }
+  })
   it.each(['rename', 'delete'].flatMap(method => ['principal', 'endpoint', 'profile', 'launchProfile', 'selection', 'disconnect'].map(changed => [method, changed])))('does not dispatch %s after mutation snapshot ownership changes: %s', async (method, changed) => {
     const { chat, state, api, gateway } = setup('a')
     await chat.start('work')
