@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer as createHTTPServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createServer } from 'vite'
@@ -16,15 +17,16 @@ const directory = await mkdtemp(join(process.env.TMPDIR, 'agora-cache-browser-')
 const identity = { provider: 'fixture', user_id: 'fictional-cache-reader', org_id: null, display_name: 'Fictional operator' }
 const records = [], browserHistories = [], errors = []
 const chats = new Map([
-  ['release', { title: 'Release checklist', messages: [{ id: 1, role: 'user', content: 'PRIVATE_PROMPT_SENTINEL: inspect the release notes.' }, { id: 2, role: 'assistant', content: 'PRIVATE_ANSWER_SENTINEL: the fictional checklist is ready.' }] }],
-  ['garden', { title: 'Garden weekend', messages: [{ id: 1, role: 'user', content: 'PRIVATE_PROMPT_SENTINEL: plan the garden work.' }, { id: 2, role: 'assistant', content: 'PRIVATE_ANSWER_SENTINEL: start with the raised beds.' }] }],
+  ['release', { title: 'Release checklist', messages: [{ id: 1, role: 'user', content: 'Could you inspect the release notes and flag anything that blocks shipping?' }, { id: 2, role: 'assistant', content: 'PRIVATE_ANSWER_SENTINEL: the fictional checklist is ready.' }] }],
+  ['garden', { title: 'Garden weekend', messages: [{ id: 1, role: 'user', content: 'Help me plan the garden work for this weekend.\nStart with the raised beds.' }, { id: 2, role: 'assistant', content: 'PRIVATE_ANSWER_SENTINEL: start with the raised beds.' }] }],
+  ['long', { title: 'Generated summary of a long thread', messages: [{ id: 1, role: 'user', content: 'Compare the train routes for our fictional team outing.' }, ...Array.from({ length: 600 }, (_, index) => ({ id: index + 2, role: index % 2 ? 'assistant' : 'user', content: `PRIVATE_LONG_FOLLOWUP_SENTINEL_${index}` }))] }],
 ])
 let gated = false
 let releaseGate
 const gate = new Promise(resolve => { releaseGate = resolve })
 const upstream = createHTTPServer(async (request, response) => {
   const url = new URL(request.url, 'http://fixture.invalid')
-  records.push(url.pathname)
+  records.push(url.pathname + url.search)
   const send = (body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (url.pathname === '/auth/native/authorize') {
     const callback = new URL(url.searchParams.get('redirect_uri'))
@@ -107,19 +109,25 @@ try {
     throw new Error('Synthetic cache did not converge within six seconds.')
   }
   for (const id of chats.keys()) await post({ id })
-  const warm = await untilSummary(value => value.summaryCache === true && value.entries.length === 2 && value.entries.every(row => row.cachedAt && row.replyCount === 1))
+  const warm = await untilSummary(value => value.summaryCache === true && value.entries.length === chats.size && value.entries.every(row => row.cachedAt && row.ask === chats.get(row.id).messages[0].content))
+  assert.ok(warm.entries.every(row => row.id === 'long' ? row.replyCount === null : row.replyCount === 1))
+  assert.ok(warm.entries.every(row => row.rootKey === 'row-1'))
   assert.ok(warm.entries.every(row => row.unread === true))
+  const oldestReads = records.filter(path => path.includes('/messages?') && new URL(path, endpoint).searchParams.get('order') === 'oldest').length
+  assert.equal(oldestReads, chats.size, 'Read each original message once during initial hydration')
   gated = true
   await post({ action: 'refresh', ids: [...chats.keys()] })
   browserHistories.length = 0
   const started = performance.now()
   await page.goto(origin)
-  await page.locator('[data-agent-id=release]').getByText('Release checklist', { exact: true }).waitFor()
-  await page.locator('[data-agent-id=garden]').getByText('Garden weekend', { exact: true }).waitFor()
+  for (const [id, row] of chats) {
+    await page.locator(`[data-agent-id=${id}] .agent-question`).getByText(row.messages[0].content, { exact: true }).waitFor()
+    assert.ok(!(await page.locator(`[data-agent-id=${id}] .agent-question`).textContent()).includes(row.title))
+  }
   const cacheHitFeedMs = Math.round(performance.now() - started)
   assert.equal(browserHistories.length, 0, 'Warm Agent feed must not read any chat transcripts in the browser')
-  assert.equal(await page.locator('.agent-feed .unread-reply').count(), 2)
-  assert.equal(await page.locator('.agent-feed').getByText(/PRIVATE_(PROMPT|ANSWER)_SENTINEL/).count(), 0)
+  assert.equal(await page.locator('.agent-feed .unread-reply').count(), chats.size)
+  assert.equal(await page.locator('.agent-feed').getByText(/PRIVATE_.*SENTINEL/).count(), 0)
   await page.screenshot({ path: join(output, 'desktop-cached-feed.png') })
   gated = false; releaseGate()
   await page.locator('[data-agent-id=release]').getByRole('button', { name: /^Open thread:/ }).click()
@@ -127,7 +135,7 @@ try {
   assert.ok(browserHistories.length > 0, 'Only opening a thread loads its transcript')
   await untilSummary(value => value.entries.find(row => row.id === 'release')?.readThrough >= 2)
   await page.goto(origin)
-  await page.locator('[data-agent-id=release]').getByText('Release checklist', { exact: true }).waitFor()
+  await page.locator('[data-agent-id=release]').getByText(chats.get('release').messages[0].content, { exact: true }).waitFor()
   assert.equal(await page.locator('[data-agent-id=release] .unread-reply').count(), 0, 'Read state persists through reload')
   assert.equal(await page.locator('[data-agent-id=garden] .unread-reply').count(), 1)
   const secondDevice = await browser.newContext()
@@ -138,24 +146,35 @@ try {
   assert.equal(shared.entries.find(row => row.id === 'garden').unread, true)
   await secondDevice.close()
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('[data-agent-id=long] .agent-question').getByText(chats.get('long').messages[0].content, { exact: true }).waitFor()
   await page.screenshot({ path: join(output, 'mobile-cached-feed.png') })
   chats.get('release').messages.push({ id: 3, role: 'user', content: 'PRIVATE_FOLLOWUP_SENTINEL' }, { id: 4, role: 'assistant', content: 'PRIVATE_NEW_ANSWER_SENTINEL' })
+  chats.get('release').title = 'A changed generated summary'
   await post({ action: 'refresh', ids: ['release'] })
   await untilSummary(value => value.entries.find(row => row.id === 'release')?.latestReplyId === 4)
   browserHistories.length = 0
   await page.goto(origin)
   await page.locator('[data-agent-id=release] .unread-reply').waitFor()
   await page.locator('[data-agent-id=release] .agent-ask-actions').getByText('3 replies', { exact: true }).waitFor()
+  await page.locator('[data-agent-id=release] .agent-question').getByText(chats.get('release').messages[0].content, { exact: true }).waitFor()
+  assert.equal(records.filter(path => path.includes('/messages?') && new URL(path, endpoint).searchParams.get('order') === 'oldest').length, oldestReads, 'Known original messages must not be fetched again during summary refresh')
   assert.equal(browserHistories.length, 0)
+  assert.equal(await page.locator('.agent-feed').getByText(/PRIVATE_.*SENTINEL/).count(), 0)
+  const browserStorage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]))
+  for (const row of chats.values()) assert.ok(!browserStorage.includes(row.messages[0].content.replaceAll('\n', '\\n')))
+  assert.doesNotMatch(browserStorage, /PRIVATE_.*SENTINEL|synthetic-access|synthetic-refresh/)
   const database = new DatabaseSync(join(directory, 'application.sqlite'), { readOnly: true })
   try {
     const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
     const stored = JSON.stringify(tables.map(table => database.prepare(`SELECT * FROM "${String(table.name).replaceAll('"', '""')}"`).all()))
-    assert.match(stored, /Release checklist/)
+    for (const row of chats.values()) assert.ok(stored.includes(row.messages[0].content.replaceAll('\n', '\\n')))
+    assert.match(stored, /A changed generated summary/)
     assert.doesNotMatch(stored, /PRIVATE_.*SENTINEL|synthetic-access|synthetic-refresh/)
   } finally { database.close() }
   assert.deepEqual(errors, [])
-  const result = { browser: await browser.version(), cacheHitFeedMs, warmFeedBrowserHistoryReads: 0, rendersWhileUpstreamRefreshBlocked: true, readStateSurvivesReload: true, readStateSharedAcrossLogins: true, unseenReplySurvivesReload: true, transcriptOnlyOnOpen: true, storedContentSentinels: false, screenshots: [join(output, 'desktop-cached-feed.png'), join(output, 'mobile-cached-feed.png')], errors }
+  const screenshots = [join(output, 'desktop-cached-feed.png'), join(output, 'mobile-cached-feed.png')]
+  const screenshotHashes = Object.fromEntries(await Promise.all(screenshots.map(async path => [path, createHash('sha256').update(await readFile(path)).digest('hex')])))
+  const result = { browser: await browser.version(), cacheHitFeedMs, warmFeedBrowserHistoryReads: 0, rendersWhileUpstreamRefreshBlocked: true, readStateSurvivesReload: true, readStateSharedAcrossLogins: true, unseenReplySurvivesReload: true, transcriptOnlyOnOpen: true, originalAsksSurviveReloadAndTitleChanges: true, longThreadOriginalAskOutsideLatest500: true, oldestReads, storedOnlyFirstMessages: true, storedExcludedContentSentinels: false, browserStorageContainsMessages: false, screenshots, screenshotHashes, errors }
   await writeFile(join(output, 'manifest.json'), JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result, null, 2))
 } finally {

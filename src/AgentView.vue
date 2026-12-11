@@ -33,7 +33,11 @@ function observe() {
   feed.value?.querySelectorAll<HTMLElement>('[data-agent-id]').forEach(element => observer?.observe(element))
 }
 function client(entry: AgentEntry) { return props.state.threads.get(entry.id) }
-function ask(entry: AgentEntry) { return entry.ask ?? entry.title ?? (props.state.summaryCache ? 'Chat' : 'Loading chat…') }
+function ask(entry: AgentEntry) {
+  if (entry.ask !== undefined) return entry.ask
+  if (!props.state.summaryCache) return 'Loading chat…'
+  return entry.cachedAt ? 'First message unavailable' : 'Loading first message…'
+}
 function replies(entry: AgentEntry) {
   const count = agentReplyCount(entry, client(entry)?.state)
   return count === undefined ? 'Replies' : count === 0 ? 'Reply' : count === 1 ? '1 reply' : `${count} replies`

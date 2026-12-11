@@ -42,6 +42,9 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
   let pauseMetadata: (() => Promise<void>) | undefined
   let agentFailure = false
   let agentTitle = 'Cached title'
+  let pauseOldest: (() => Promise<void>) | undefined
+  let oldestReads = 0
+  let oldestPage: Record<string, unknown> | undefined
   let agentRows = [{ id: 1, role: 'user', content: 'PRIVATE ROOT' }, { id: 2, role: 'assistant', content: 'PRIVATE ANSWER' }]
   let refreshedExpiry = false
   const records: Array<{ path: string; authorization?: string; cookie?: string }> = []
@@ -100,10 +103,13 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
       return send({ id: url.pathname.split('/').at(-1), profile: url.searchParams.get('profile'), title: agentTitle, last_active: 1700000000, message_count: 900 }, agentFailure ? 503 : 200)
     }
     if (/^\/api\/sessions\/cached(?:-\d+)?\/messages$/.test(url.pathname)) {
-      expect(url.searchParams.get('order')).toBe('latest')
-      expect(url.searchParams.get('limit')).toBe('500')
+      const oldest = url.searchParams.get('order') === 'oldest'
+      if (oldest) { oldestReads++; if (pauseOldest) await pauseOldest() }
+      expect(url.searchParams.get('order')).toBe(oldest ? 'oldest' : 'latest')
+      expect(url.searchParams.get('limit')).toBe(oldest ? '50' : '500')
+      expect(url.searchParams.get('offset')).toBe('0')
       expect(url.searchParams.get('inline_images')).toBe('false')
-      return send({ session_id: url.pathname.split('/').at(-2), profile: url.searchParams.get('profile'), messages: agentRows, pagination: { offset: 0, limit: 500, returned: agentRows.length } })
+      return send(oldest && oldestPage ? oldestPage : { session_id: url.pathname.split('/').at(-2), profile: url.searchParams.get('profile'), messages: agentRows, pagination: { offset: 0, limit: oldest ? 50 : 500, returned: agentRows.length } })
     }
     if (url.pathname === '/api/sessions/test' && request.method === 'GET') return send({ id: 'test', title: 'Pinned chat', profile: url.searchParams.get('profile') })
     if (url.pathname === '/api/sessions/search') return send({ results: [{ id: 'old', title: 'Older chat' }] })
@@ -177,10 +183,12 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     return { cookie, callback, loginCookie, completed }
   }
   return {
+    oldest: (page: Record<string, unknown>) => { oldestPage = page },
+    get oldestReads() { return oldestReads },
     principal: (id: string) => { principal = id },
     origin, login, beginLogin, records, get bridge() { return bridge }, request, publicOrigin,
     agent: (title: string, rows = agentRows, failure = false) => { agentTitle = title; agentRows = rows; agentFailure = failure },
-    pause: (route: 'identity' | 'refresh' | 'metadata') => {
+    pause: (route: 'identity' | 'refresh' | 'metadata' | 'oldest') => {
       let release!: () => void
       let notify!: () => void
       const waiting = new Promise<void>(resolve => { release = resolve })
@@ -188,6 +196,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
       const wait = () => { notify(); return waiting }
       if (route === 'identity') pauseIdentity = wait
       else if (route === 'metadata') pauseMetadata = wait
+      else if (route === 'oldest') pauseOldest = wait
       else pauseRefresh = wait
       return { started, release }
     },
@@ -204,6 +213,86 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it.each(['profile', 'session', 'offset', 'empty', 'hidden'] as const)('never substitutes the tail for an unproven oldest root (%s)', async mode => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: 'cached' }) })
+    const messages = mode === 'empty' ? [] : [{ id: 1, role: 'user', content: 'UNPROVEN ROOT', ...(mode === 'hidden' ? { display_kind: 'hidden' } : {}) }]
+    test.oldest({ session_id: mode === 'session' ? 'other' : 'cached', profile: mode === 'profile' ? 'other' : 'work', messages, pagination: { offset: mode === 'offset' ? 1 : 0, limit: 50, returned: messages.length } })
+    await get()
+    await vi.waitFor(async () => expect((await get()).summaryPending).toBe(false))
+    expect((await get()).entries[0]).toMatchObject({ title: 'Cached title', replyCount: 1 })
+    expect((await get()).entries[0]).not.toHaveProperty('ask')
+    expect((await get()).entries[0]).not.toHaveProperty('rootKey')
+    expect(test.oldestReads).toBe(1)
+    test.oldest({ session_id: 'cached', profile: 'work', messages: [{ id: 1, role: 'user', content: 'PROVEN ROOT' }], pagination: { offset: 0, limit: 50, returned: 1 } })
+    await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids: ['cached'] }) })
+    await vi.waitFor(async () => expect((await get()).entries[0].ask).toBe('PROVEN ROOT'))
+    expect(test.oldestReads).toBe(2)
+  })
+
+  it.each(['owner', 'logout'] as const)('fences first-ask hydration after delayed oldest history and changed %s', async mode => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(path, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: 'cached' }) })
+    const pause = test.pause('oldest')
+    try {
+      await get(); await pause.started
+      if (mode === 'owner') test.principal('bob')
+      else await test.request('/auth/logout', { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, redirect: 'manual' })
+    } finally { pause.release() }
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    const entry = store.get(agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' }), 'work', 'cached')
+    expect(entry).not.toHaveProperty('ask')
+    expect(entry).toMatchObject({ cachedAt: 0 })
+    store.close()
+  })
+
+  it('hydrates a fresh title-only cache from oldest history once and retains the root across partial tails and restart', async () => {
+    const db = sessionDatabase()
+    const test = await fixture(undefined, { agentDb: db })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (suffix = '', token = cookie) => (await test.request(path + suffix, { headers: { Cookie: token } })).json()
+    const { scope } = await get()
+    const { AgentStore, agentOwner } = await import('../server/agent-store')
+    const store = new AgentStore(db)
+    const owner = agentOwner(test.bridge.endpoint.href, { provider: 'oidc', user_id: 'alice', org_id: 'family' })
+    store.add(owner, 'work', 'cached')
+    store.saveSummary(owner, 'work', 'cached', { title: 'Old cached generated title', replyCount: 1, latestReplyId: 2, assistantIds: [2], cachedAt: Date.now() })
+    store.close()
+    const context = '<memory-context>\n[System note: The following is recalled memory context, private]\nCONTEXT SENTINEL\n</memory-context>\n'
+    test.oldest({ session_id: 'cached', profile: 'work', messages: [{ id: 1, role: 'user', content: [{ type: 'text', text: context + 'FIRST SENTINEL' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,SU1BR0VTZW50aW5lbA==' } }] }, { id: 2, role: 'assistant', content: 'ANSWER SENTINEL' }], pagination: { offset: 0, limit: 50, returned: 2 } })
+    test.agent('Generated title changed', Array.from({ length: 500 }, (_, i) => ({ id: i + 101, role: i === 1 ? 'tool' : i % 2 ? 'assistant' : 'user', content: i === 1 ? 'TOOL SENTINEL' : i % 2 ? 'ANSWER SENTINEL' : 'LATER SENTINEL', reasoning: 'REASONING SENTINEL' })))
+    expect((await get('&id=cached')).entries[0]).toEqual(expect.objectContaining({ id: 'cached' }))
+    expect(test.oldestReads).toBe(0)
+    expect((await get()).summaryPending).toBe(true)
+    await vi.waitFor(async () => expect((await get()).entries[0]).toMatchObject({ ask: '\nFIRST SENTINEL', rootKey: 'row-1', title: 'Generated title changed', replyCount: null }))
+    expect(test.oldestReads).toBe(1)
+    const reads = test.records.filter(row => row.path.startsWith('/api/sessions/')).length
+    await get(); await get('&id=cached')
+    expect(test.records.filter(row => row.path.startsWith('/api/sessions/'))).toHaveLength(reads)
+    test.restart()
+    const next = await test.login()
+    expect((await get('', next.cookie)).entries[0]).toMatchObject({ rootKey: 'row-1', ask: '\nFIRST SENTINEL' })
+    await test.request(path, { method: 'POST', headers: { Cookie: next.cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'refresh', ids: ['cached'] }) })
+    await vi.waitFor(async () => expect((await get('', next.cookie)).summaryPending).toBe(false))
+    expect(test.oldestReads).toBe(1)
+    const { readFileSync } = await import('node:fs')
+    const data = readFileSync(db).toString()
+    expect(data).toContain('FIRST SENTINEL')
+    expect(data).not.toMatch(/LATER SENTINEL|ANSWER SENTINEL|TOOL SENTINEL|REASONING SENTINEL|CONTEXT SENTINEL|data:image|SU1BR0VTZW50aW5lbA|access-1|refresh-1/)
+  })
+
   it('serves authenticated snapshots while refresh is deferred and persists read-ahead across devices and restart', async () => {
     const test = await fixture(undefined, { agentDb: sessionDatabase() })
     const { cookie } = await test.login()
@@ -264,7 +353,8 @@ describe('local remote-Hermes connection', () => {
     for (const body of [{ action: 'refresh', ids: ['missing'] }, { action: 'read', id: 'missing', readThrough: 1 }]) expect((await post(body)).status).toBe(404)
     for (const body of [{ action: 'refresh', ids: Array(41).fill('cached') }, { action: 'read', id: 'cached', readThrough: -1 }, { action: 'read', id: 'cached', readThrough: 1.5 }]) expect((await post(body)).status).toBe(400)
     const { readFileSync } = await import('node:fs')
-    expect(readFileSync(db).toString()).not.toMatch(/PRIVATE ROOT|PRIVATE ANSWER|access-1|refresh-1/)
+    expect(readFileSync(db).toString()).toContain('PRIVATE ROOT')
+    expect(readFileSync(db).toString()).not.toMatch(/PRIVATE ANSWER|access-1|refresh-1/)
   })
 
   it.each(['logout', 'dispose'] as const)('fences late background writes after %s', async mode => {

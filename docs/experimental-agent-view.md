@@ -41,7 +41,8 @@ Root, reply and classic drafts are
 separate transient state. No browser-local Agent preference controls availability
 or default landing. Membership/order is server-side
 and shared by authenticated devices of the same principal/profile. Reloading
-refetches transcripts from Hermes; Agora never stores transcript copies.
+refetches transcripts from Hermes; only the first user message's display text is
+cached for the feed, never replies or full transcript copies.
 
 Navigating to classic Chat does not remove references, delete Hermes chats, or
 stop active work. Returning to Agent restores the feed. Signing out closes
@@ -68,9 +69,12 @@ bridge process per deployment, as required by the existing authentication bridge
 
 The database holds a hash of the verified principal and canonical endpoint,
 explicit profile, stored Hermes chat ID, monotonic ordering and creation time.
-It also caches Hermes titles, activity timestamps, proven visible reply counts,
-durable reply IDs, cache freshness and monotonic read watermarks. It contains no
-transcript, prompt, assistant response, reasoning, tool output, credentials,
+It also caches Hermes titles, the first user message's display text and durable
+root key, activity timestamps, proven visible reply counts, durable reply IDs,
+cache freshness and monotonic read watermarks. First-message text is capped at
+16,384 characters with an explicit ellipsis when longer; image-only roots show
+`Image` without storing image bytes. It contains no full transcript, later prompt,
+assistant response, recalled context, reasoning, tool output, credentials,
 runtime ID, browser-session ID or duplicated execution state. Each authenticated request
 re-verifies identity server-side. The client cannot choose an owner. Membership writes require an exact current
 endpoint/principal/profile scope precondition, so a delayed write from an earlier
@@ -97,9 +101,11 @@ The NixOS module sets `AGORA_APP_DB=/var/lib/agora/application.sqlite` and retai
 `sessionPersistence=false`. That option controls **only** the disposable auth
 cache. Back up the application file selectively, not the whole mixed state
 directory. No operator data migration or deployment is performed by this change.
-The owner's explicit approval of server-side titles, counts, timestamps and unread
-metadata extends the original reference-only storage exception. It does not
-authorize storing conversation contents or reading Hermes internals.
+The owner's explicit approval of server-side titles, counts, timestamps, unread
+metadata and only the first user message extends the original reference-only
+storage exception. The database and its backups now contain that first-message
+text and must be treated as private. This does not authorize caching later
+conversation contents or reading Hermes internals.
 
 ## Failure and bounded-read behavior
 
@@ -117,9 +123,13 @@ to send again. No custom source markers or title hacks are used.
 
 The feed loads a newest chronological window of 40 references with cached summaries,
 then pages older ones by a monotonic cursor. A warm feed needs no per-chat browser
-history reads: it shows cached Hermes titles, counts and unread state immediately.
-A fresh ask can retain its original text in memory, but it is never stored in the
-summary cache. Assistant excerpts are not shown in the feed. Stale/missing cache
+history reads: it shows the cached original first message, counts and unread state
+immediately, not an AI-generated title. Existing title-only caches hydrate the
+original in the background through a bounded oldest-history read; latest-history
+windows never establish the root. Known originals are retained across refreshes
+and restarts rather than fetched repeatedly. Missing originals show a neutral
+loading/unavailable state, never a later prompt or generated title. Assistant
+excerpts are not shown in the feed. Stale/missing cache
 rows refresh server-side with bounded concurrency, coalescing and failure backoff;
 the client uses bounded consolidated snapshot followups while refreshes are pending.
 Exact counts cover visible replies after the root, including followups/steers but

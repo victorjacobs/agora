@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { AgentStore, agentOwner, agentPrincipal, type AgentReference } from './agent-store.ts'
-import { AGENT_SUMMARY_LIMIT, AGENT_SUMMARY_TTL, summarizeAgent } from './agent-summary.ts'
+import { AGENT_OLDEST_LIMIT, AGENT_SUMMARY_LIMIT, AGENT_SUMMARY_TTL, originalAgentAsk, summarizeAgent } from './agent-summary.ts'
 
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -307,7 +307,7 @@ export class HermesBridge {
     for (const entry of entries) {
       const key = JSON.stringify([owner, profile, entry.id])
       const job = this.agentJobs.get(key)
-      if (job?.pending || !force && (Date.now() - entry.cachedAt < AGENT_SUMMARY_TTL || job && Date.now() - job.attempted < AGENT_SUMMARY_TTL)) continue
+      if (job?.pending || !force && (entry.ask !== undefined && Date.now() - entry.cachedAt < AGENT_SUMMARY_TTL || job && Date.now() - job.attempted < AGENT_SUMMARY_TTL)) continue
       const state = { pending: true, attempted: Date.now() }
       this.agentJobs.set(key, state)
       agentRefreshQueue.push(async () => {
@@ -325,6 +325,15 @@ export class HermesBridge {
           if (!active()) return
           if (!messages.ok) throw new Error('Agent history unavailable.')
           const summary = summarizeAgent(stored, await messages.json(), entry.id, profile)
+          if (this.agentStore!.get(owner, profile, entry.id)?.ask === undefined) {
+            try {
+              const oldest = await session.native.request(`${base}/messages?${query}&order=oldest&limit=${AGENT_OLDEST_LIMIT}&offset=0&inline_images=false&include_compacted=true`)
+              if (!active()) return
+              if (oldest.ok) Object.assign(summary, originalAgentAsk(await oldest.json(), entry.id, profile))
+            } catch {
+              // An unproven root must not fall back to a later user in the tail.
+            }
+          }
           const verified = await session.native.request('/api/auth/me')
           if (!active()) return
           if (!verified.ok || agentOwner(this.endpoint.href, await verified.json()) !== owner) throw new Error('Agent identity changed.')

@@ -121,10 +121,13 @@ threads reuse the rich chat surface and existing sidebar. The Node bridge and
 verified stable scope are required; missing scope or unsupported installations
 fall back to classic chat without reclassifying history. Durable
 principal/endpoint/profile-scoped metadata includes reference/order, cached Hermes
-titles and timestamps, proven reply counts, and monotonic read watermarks. This
-owner-approved storage exception is separate from disposable authentication data;
-no prompts, responses, tools or transcript copies are stored. Cached feed rows
-render without loading each chat's messages, then refresh in the background.
+titles and timestamps, proven reply counts, and monotonic read watermarks. The
+feed displays the original first user message, not Hermes's generated title.
+This owner-approved storage exception also permits caching only that first
+message's display text, capped at 16,384 characters with an explicit ellipsis for
+longer messages. Later prompts, responses, tools, recalled context and image bytes
+are excluded. The cache remains separate from disposable authentication data.
+Cached feed rows render without loading each chat's messages, then refresh in the background.
 Unread replies use dots and bold reply links, with a New divider in the thread.
 Only the visible thread following the latest messages is marked read; read state
 survives reloads and is shared by devices in that same authenticated scope.

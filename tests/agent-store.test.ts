@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { AgentStore, agentOwner } from '../server/agent-store'
+import { originalAgentAsk } from '../server/agent-summary'
 
 it('persists summary metadata and monotonic read markers without retaining response fields', () => {
   const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-summary-')); directories.push(directory)
@@ -46,6 +47,31 @@ it('migrates legacy references additively and baselines their existing assistant
   expect(readFileSync(path).toString()).not.toContain('PRIVATE ROOT')
 })
 
+it.each([
+  ['data:image/png;base64,aGVs\nbG8=\nKeep this caption', 'Image\nKeep this caption'],
+  ['data:image/png;base64,\r\n  aG Vs\r\n\tbG8=\r\nKeep this caption', 'Image\r\nKeep this caption'],
+  ['data:image/png;base64,aGVs\nbG8\nAmbiguous caption', undefined],
+])('persists only the safe wrapped-image projection across SQLite reopen', (content, ask) => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-image-root-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  let store = new AgentStore(path)
+  store.add('owner', 'work', 'chat')
+  const messages = [{ id: 1, role: 'user', content }, { id: 2, role: 'user', content: 'LATER ASK' }]
+  const projection = originalAgentAsk({ session_id: 'chat', profile: 'work', messages, pagination: { offset: 0, limit: 50, returned: messages.length } }, 'chat', 'work')
+  const summary = { replyCount: 0, latestReplyId: 0, assistantIds: [], cachedAt: 100 }
+  store.saveSummary('owner', 'work', 'chat', { ...summary, ...projection })
+  store.close(); store = new AgentStore(path)
+  if (ask === undefined) expect(store.get('owner', 'work', 'chat')).not.toHaveProperty('ask')
+  else {
+    expect(store.get('owner', 'work', 'chat')).toMatchObject({ ask, rootKey: 'row-1' })
+    store.saveSummary('owner', 'work', 'chat', { ...summary, ask: 'LATER ASK', rootKey: 'row-2' })
+    store.close(); store = new AgentStore(path)
+    expect(store.get('owner', 'work', 'chat')).toMatchObject({ ask, rootKey: 'row-1' })
+  }
+  store.close()
+  expect(readFileSync(path).toString()).not.toMatch(/data:image|aGVs|aG Vs|bG8|LATER ASK|Ambiguous caption/)
+})
+
 const directories: string[] = []
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
 it('opens the newest bounded chronological window and pages older references without duplicates', () => {
@@ -75,4 +101,30 @@ it('keeps reference order across restart and new logins while separating verifie
   expect(store.list(owner, 'default', 0).entries).toEqual([])
   expect(() => agentOwner('https://hermes.test/', { display_name: 'alice' })).toThrow(/principal/i)
   store.close()
+})
+
+it('adds first-ask columns to title-only caches and never replaces an established root', () => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-root-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  let store = new AgentStore(path)
+  store.add('owner', 'work', 'chat')
+  const summary = { title: 'Generated title', replyCount: 1, latestReplyId: 2, assistantIds: [2], cachedAt: Date.now() }
+  store.saveSummary('owner', 'work', 'chat', summary)
+  store.close()
+  const legacy = new DatabaseSync(path)
+  // Reproduce the exact pre-feature title-only schema, not just an empty row.
+  for (const column of ['ask', 'root_key']) {
+    if (legacy.prepare('PRAGMA table_info(agent_references)').all().some(row => row.name === column)) legacy.exec(`ALTER TABLE agent_references DROP COLUMN ${column}`)
+  }
+  legacy.close()
+  store = new AgentStore(path)
+  expect(store.get('owner', 'work', 'chat')).not.toHaveProperty('ask')
+  store.saveSummary('owner', 'work', 'chat', { ...summary, ask: 'FIRST ASK', rootKey: 'row-1' })
+  store.saveSummary('owner', 'work', 'chat', { ...summary, title: 'Changed title', ask: 'LATER ASK', rootKey: 'row-999' })
+  store.saveSummary('owner', 'work', 'chat', { ...summary, title: 'Latest title' })
+  store.close(); store = new AgentStore(path)
+  expect(store.get('owner', 'work', 'chat')).toMatchObject({ title: 'Latest title', ask: 'FIRST ASK', rootKey: 'row-1' })
+  expect(store.get('other', 'work', 'chat')).toBeUndefined()
+  store.close()
+  expect(readFileSync(path).toString()).not.toContain('LATER ASK')
 })
