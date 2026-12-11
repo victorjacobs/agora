@@ -90,16 +90,36 @@ it('renders only the original ask and an accessible reply link, never answer exc
   child.connection = 'reconnecting'; await nextTick()
   expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toContain('Unknown')
 })
-it('renders cached thread metadata immediately without requiring an original prompt preview', async () => {
+it('renders the cached original ask immediately instead of the generated title without a prompt preview', async () => {
   const { host, state } = fixture()
   Object.assign(state, { summaryCache: true })
-  Object.assign(state.entries[0]!, { ask: undefined, title: 'Cached thread title', replyCount: 7, unread: true, updated: 1796650200000 })
+  Object.assign(state.entries[0]!, { title: 'Cached thread title', replyCount: 7, unread: true, updated: 1796650200000 })
   await nextTick()
-  expect(host.querySelector('.agent-question')?.textContent).toContain('Cached thread title')
+  expect(host.querySelector('.agent-question')?.textContent).toContain('Original first ask')
+  expect(host.querySelector('.agent-question')?.textContent).not.toContain('Cached thread title')
   expect(host.querySelector('.agent-question')?.textContent).not.toContain('Loading')
   expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('7 replies')
   expect(host.querySelector('.agent-ask-actions button')?.getAttribute('title')).toMatch(/^Updated /)
   expect(host.querySelector('[aria-label="Unread replies"]')).not.toBeNull()
+})
+it('never presents a generated title as the user message when the original ask is missing', async () => {
+  const { host, state } = fixture()
+  state.summaryCache = true
+  Object.assign(state.entries[0]!, { ask: undefined, title: 'Generated summary is not my message', cachedAt: 0 })
+  await nextTick()
+  expect(host.querySelector('.agent-question')?.textContent).toContain('Loading first message…')
+  state.entries[0]!.cachedAt = 100
+  await nextTick()
+  expect(host.querySelector('.agent-question')?.textContent).toContain('First message unavailable')
+  expect(host.querySelector('.agent-feed')?.textContent).not.toContain('Generated summary is not my message')
+})
+it('renders cached original messages as literal text, including newlines and HTML', async () => {
+  const { host, state } = fixture()
+  state.summaryCache = true
+  state.entries[0]!.ask = 'First line\n<img src=x onerror=alert(1)>\nLast line'
+  await nextTick()
+  expect(host.querySelector('.agent-question')?.textContent).toContain(state.entries[0]!.ask)
+  expect(host.querySelector('.agent-question img')).toBeNull()
 })
 it('marks unread thread replies with a dot and emphasized reply link without replacing running status', async () => {
   const { host, state } = fixture()

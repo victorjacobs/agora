@@ -5,7 +5,7 @@ import { HermesApi } from '../src/hermes/api'
 import { deferred } from './helpers/deferred'
 
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
-const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
+const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, ask: 'Original first ask', rootKey: 'row-1', title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
 const snapshot = (entries: unknown[] = [summary()], extra = {}) => ({ scope, principal: 'alice', profile: 'work', entries, hasMore: false, summaryCache: true, summaryPending: false, ...extra })
 it('consumes persisted warm metadata without transcript reads and uses exact cached counts for partial threads', async () => {
   const { channel, state, api } = fixture()
@@ -14,7 +14,7 @@ it('consumes persisted warm metadata without transcript reads and uses exact cac
   await channel.preview('existing')
   expect(state).toHaveProperty('summaryCache', true)
   expect(state.entries[0]).toMatchObject(summary())
-  expect(state.entries[0]).not.toHaveProperty('ask')
+  expect(state.entries[0]).toMatchObject({ ask: 'Original first ask', rootKey: 'row-1' })
   expect(api.request).toHaveBeenCalledTimes(1)
   const thread = initialState(); thread.connection = 'ready'; thread.selected = 'existing'; thread.hasOlder = true
   expect(agentReplyCount(state.entries[0]!, thread)).toBe(7)
@@ -184,10 +184,10 @@ it('loads persisted read and unread states after controller replacement without 
   const next = fixture()
   vi.mocked(next.api.request).mockResolvedValue(snapshot([summary({ readThrough: 10, unread: false, unreadKey: undefined })]))
   await next.channel.refresh(); await next.channel.preview('existing')
-  expect(next.state.entries[0]).toMatchObject({ readThrough: 10, unread: false, title: 'Cached title' })
+  expect(next.state.entries[0]).toMatchObject({ readThrough: 10, unread: false, title: 'Cached title', ask: 'Original first ask', rootKey: 'row-1' })
   expect(next.api.request).toHaveBeenCalledTimes(1)
 })
-it.each([{ title: 'x'.repeat(513) }, { replyCount: -1 }, { replyCount: '7' }, { updated: NaN }, { latestReplyId: -1 }, { readThrough: 1.5 }, { unread: 'true' }, { unreadKey: 'row--2' }, { cachedAt: -1 }])('rejects invalid summary fields %j without discarding the last good cache', async invalid => {
+it.each([{ ask: 42 }, { ask: '' }, { ask: 'x'.repeat(16_385) }, { rootKey: 'row--2' }, { rootKey: 'row-9007199254740992' }, { title: 'x'.repeat(513) }, { replyCount: -1 }, { replyCount: '7' }, { updated: NaN }, { latestReplyId: -1 }, { readThrough: 1.5 }, { unread: 'true' }, { unreadKey: 'row--2' }, { cachedAt: -1 }])('rejects invalid summary fields %j without discarding the last good cache', async invalid => {
   const { channel, state, api } = fixture()
   vi.mocked(api.request).mockResolvedValue(snapshot())
   await channel.refresh()

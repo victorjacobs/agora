@@ -41,6 +41,77 @@ function imageSource(value: unknown): string | undefined {
   return undefined
 }
 
+export const AGENT_ASK_LIMIT = 16_384
+export const AGENT_OLDEST_LIMIT = 50
+function imageCaption(text: string): string {
+  const lines = text.split('\n')
+  let end = lines.length
+  while (end && (lines[end - 1]!.trim() === '[screenshot]' || !lines[end - 1]!.trim())) end--
+  let start = end
+  while (start) {
+    const match = /^@image:(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)$/.exec(lines[start - 1]!.trim())
+    if (!match) break
+    const value = match[1]!
+    if (!imageSource(['`', '"', "'"].includes(value[0]!) ? value.slice(1, -1) : value)) return text
+    start--
+  }
+  return start === end ? text : lines.slice(0, start).join('\n').trimEnd()
+}
+function withoutImagePayloads(text: string): string | undefined {
+  text = text.replace(/!\[[^\]]*\]\(<?data:image\/[^)]*\)/gi, 'Image')
+  const references = /data:image\/[^\s)>]+/gi
+  let output = '', end = 0
+  for (let match; (match = references.exec(text));) {
+    output += text.slice(end, match.index) + 'Image'
+    end = references.lastIndex
+    const header = /^data:image\/[^,\s)>]+;base64,/i.exec(text.slice(match.index))
+    if (!header) continue
+    const start = match.index + header[0].length
+    const payload = text.slice(start)
+    // Padding proves the end of whitespace-folded base64; without it, a caption
+    // and another payload line cannot be distinguished. Do not cache that root.
+    const padded = /^[a-z\d+/\s]*={1,2}(?=$|[\s)>])/i.exec(payload)
+    if (padded) {
+      const compact = padded[0].replace(/\s/g, '')
+      if (!/^(?:[a-z\d+/]{4})*(?:[a-z\d+/]{2}==|[a-z\d+/]{3}=)$/i.test(compact)) return undefined
+      end = start + padded[0].length
+    } else {
+      const single = /^[a-z\d+/]+(?=$|[)>])/i.exec(payload)
+      if (!single) return undefined
+      end = start + single[0].length
+    }
+    references.lastIndex = end
+  }
+  return output + text.slice(end)
+}
+export function boundedAgentAsk(text: string): string {
+  const suffix = '…'
+  return text.length > AGENT_ASK_LIMIT ? text.slice(0, AGENT_ASK_LIMIT - suffix.length) + suffix : text
+}
+
+export function originalAgentAsk(value: unknown, id: string, profile: string): { ask?: string; rootKey?: string } {
+  const page = value as HistoryPage | null
+  if (!page || page.session_id !== id || page.profile !== profile || !Array.isArray(page.messages) || page.messages.length > AGENT_OLDEST_LIMIT || page.pagination?.offset !== 0 || page.pagination.limit !== AGENT_OLDEST_LIMIT || page.pagination.returned !== page.messages.length) throw new Error('Invalid Agent oldest identity or page.')
+  for (const row of page.messages) {
+    if (!row || typeof row.role !== 'string') throw new Error('Invalid Agent oldest row.')
+    // Unknown typed events are not evidence of an ordinary human prompt.
+    if (row.role !== 'user' || row.display_kind) continue
+    const parts = Array.isArray(row.content) ? row.content : []
+    const image = parts.some(part => part?.type === 'image_url' && imageSource(part.image_url?.url))
+    const raw = row.display_content ?? row.text ?? (typeof row.content === 'string' ? row.content : parts.filter(part => part?.type !== 'image_url').map(part => typeof part?.text === 'string' ? part.text : '').join('\n'))
+    if (typeof raw !== 'string') throw new Error('Invalid Agent display content.')
+    const text = withoutRecalledContext(raw)
+    if (raw !== text && !text.trim() && !image) continue
+    if (!text.trim() && !image) return {}
+    // Images are display labels only: never copy payloads into the durable cache.
+    const display = withoutImagePayloads(imageCaption(text))
+    if (display === undefined) return {}
+    const marker = row.id ?? row.row_id
+    return { ask: boundedAgentAsk(display.trim() ? display : 'Image'), ...(Number.isSafeInteger(marker) && marker! >= 0 ? { rootKey: `row-${marker}` } : {}) }
+  }
+  return {}
+}
+
 export const AGENT_SUMMARY_LIMIT = 500
 export const AGENT_SUMMARY_TTL = 15_000
 const hidden = new Set(['hidden', 'internal_notification'])

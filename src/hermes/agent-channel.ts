@@ -40,15 +40,16 @@ function cachedReference(value: unknown, cache: boolean): AgentEntry {
   const entry = reference(value)
   if (!cache) return entry
   const row = value as Record<string, unknown>
-  const fields = ['title', 'updated', 'replyCount', 'latestReplyId', 'readThrough', 'unread', 'unreadKey', 'cachedAt']
+  const fields = ['ask', 'rootKey', 'title', 'updated', 'replyCount', 'latestReplyId', 'readThrough', 'unread', 'unreadKey', 'cachedAt']
   if (!fields.some(field => field in row)) return entry
   const durable = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
   for (const field of fields) {
     if (!(field in row)) continue
     const value = row[field]
-    const valid = field === 'title' ? typeof value === 'string' && value.length <= 512
+    const valid = field === 'ask' ? typeof value === 'string' && Boolean(value.trim()) && value.length <= 16_384
+      : field === 'title' ? typeof value === 'string' && value.length <= 512
       : field === 'unread' ? typeof value === 'boolean'
-      : field === 'unreadKey' ? value === undefined || typeof value === 'string' && /^row-\d+$/.test(value) && durable(Number(value.slice(4)))
+      : field === 'unreadKey' || field === 'rootKey' ? value === undefined || typeof value === 'string' && /^row-\d+$/.test(value) && durable(Number(value.slice(4)))
       : field === 'replyCount' ? value === null || durable(value) : durable(value)
     if (!valid) throw new Error('Agent summary response is invalid.')
     Object.assign(entry, { [field]: field === 'replyCount' && value === null ? undefined : value })

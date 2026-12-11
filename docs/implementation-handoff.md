@@ -92,12 +92,14 @@ parameters, so older members are excluded without loading the whole feed or any
 transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
 lookup failures leave chats accessible with an explicit retry warning.
 
-The feed shows the in-memory fresh ask or cached Hermes thread title and an inset
-thread link, not assistant-answer excerpts. Warm server snapshots include titles,
-timestamps, proven reply totals and unread metadata, so loading the feed does not
-fetch each chat's transcript. Stale/missing metadata refreshes in a bounded,
-coalesced server queue without blocking cached snapshots. Only title/scalar summary
-fields and durable row/read IDs are stored; message content is discarded.
+The feed shows the original first user message and an inset thread link, never
+Hermes's generated title or assistant-answer excerpts. The owner-approved cache
+includes just the first message's display text and durable root key alongside
+titles, timestamps, proven reply totals and unread metadata. Display text is capped
+at 16,384 characters, with an explicit ellipsis when truncated. Later prompts,
+responses, tools, recalled context and image bytes are discarded. Warm snapshots
+do not fetch each chat's transcript. Stale/missing metadata refreshes in a bounded,
+coalesced server queue without blocking cached snapshots.
 Background replies give that link a Slack-style unread dot and
 bold weight; the thread shows a thin New divider before its first observed unread assistant
 turn. A thread is acknowledged only while Agent is visible, the document is
@@ -117,9 +119,11 @@ The chronological feed opens at its newest ask, including already-loaded mounts.
 It follows content and viewport resizing while at the bottom, so lazy ask previews
 cannot leave the newest content below the viewport. Scrolling up suspends following;
 hidden/inactive feed geometry does not overwrite that reading choice.
-Original asks remain in memory from accepted submissions or a legacy oldest-row
-preview, never persisted under the guise of a title or replaced by a later
-followup from a partial history window. Actual chat
+Original asks come from accepted submissions or verified oldest-history reads,
+never from a title or a later followup in a partial latest-history window. The
+cache stores the first message separately from the generated title, preserves it
+through summary refreshes, and hydrates older title-only caches in the background.
+Missing originals show loading/unavailable text, not a title attributed to the user. Actual chat
 turns have 12px separation; paragraphs/progress blocks retain their tighter gaps.
 
 Opening a thread retains known feed counts/roster status and the thread header's

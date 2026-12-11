@@ -1,3 +1,4 @@
+import { boundedAgentAsk } from './agent-summary.ts'
 import { createHash } from 'node:crypto'
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -22,12 +23,13 @@ export function agentOwner(endpoint: string, value: unknown): string {
   return createHash('sha256').update(JSON.stringify([endpoint, agentPrincipal(value)])).digest('hex')
 }
 
-export interface AgentReference { id: string; order: number; created: number; title?: string; updated?: number; replyCount: number | null; latestReplyId: number; readThrough: number; unread: boolean; unreadKey?: string; cachedAt: number; unavailable: boolean }
-export interface AgentSummary { title?: string; updated?: number; replyCount: number | null; latestReplyId: number; assistantIds: number[]; cachedAt: number }
+export interface AgentReference { id: string; order: number; created: number; title?: string; ask?: string; rootKey?: string; updated?: number; replyCount: number | null; latestReplyId: number; readThrough: number; unread: boolean; unreadKey?: string; cachedAt: number; unavailable: boolean }
+export interface AgentSummary { title?: string; ask?: string; rootKey?: string; updated?: number; replyCount: number | null; latestReplyId: number; assistantIds: number[]; cachedAt: number }
 function reference(row: Record<string, unknown>): AgentReference {
   const latestReplyId = Number(row.latest_reply_id), readThrough = Number(row.read_through)
   return { id: String(row.stored_id), order: Number(row.sequence), created: Number(row.created),
-    ...(typeof row.title === 'string' ? { title: row.title } : {}), ...(row.updated == null ? {} : { updated: Number(row.updated) }),
+    ...(typeof row.title === 'string' ? { title: row.title } : {}),
+    ...(typeof row.ask === 'string' ? { ask: row.ask } : {}), ...(typeof row.root_key === 'string' ? { rootKey: row.root_key } : {}), ...(row.updated == null ? {} : { updated: Number(row.updated) }),
     replyCount: row.reply_count == null ? null : Number(row.reply_count), latestReplyId, readThrough,
     unread: latestReplyId > readThrough, ...(Number(row.unread_id) > readThrough ? { unreadKey: `row-${row.unread_id}` } : {}),
     cachedAt: Number(row.cached_at), unavailable: Boolean(row.unavailable) }
@@ -46,7 +48,7 @@ export class AgentStore {
         stored_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(owner, profile, stored_id)
       ) STRICT;`)
     const columns = new Set(this.database.prepare('PRAGMA table_info(agent_references)').all().map(row => row.name))
-    const additions: Record<string, string> = { title: 'TEXT', updated: 'INTEGER', reply_count: 'INTEGER', latest_reply_id: 'INTEGER NOT NULL DEFAULT 0', read_through: 'INTEGER NOT NULL DEFAULT 0', unread_id: 'INTEGER NOT NULL DEFAULT 0', cached_at: 'INTEGER NOT NULL DEFAULT 0', unavailable: 'INTEGER NOT NULL DEFAULT 0', baseline_pending: 'INTEGER NOT NULL DEFAULT 1' }
+    const additions: Record<string, string> = { title: 'TEXT', ask: 'TEXT', root_key: 'TEXT', updated: 'INTEGER', reply_count: 'INTEGER', latest_reply_id: 'INTEGER NOT NULL DEFAULT 0', read_through: 'INTEGER NOT NULL DEFAULT 0', unread_id: 'INTEGER NOT NULL DEFAULT 0', cached_at: 'INTEGER NOT NULL DEFAULT 0', unavailable: 'INTEGER NOT NULL DEFAULT 0', baseline_pending: 'INTEGER NOT NULL DEFAULT 1' }
     for (const [name, definition] of Object.entries(additions)) if (!columns.has(name)) this.database.exec(`ALTER TABLE agent_references ADD COLUMN ${name} ${definition}`)
   }
   add(owner: string, profile: string, id: string) {
@@ -72,7 +74,7 @@ export class AgentStore {
     if (row.baseline_pending) this.markRead(owner, profile, id, summary.latestReplyId)
     const entry = this.get(owner, profile, id)!
     const unreadId = Math.min(...summary.assistantIds.filter(value => value > entry.readThrough), ...(entry.unreadKey ? [Number(entry.unreadKey.slice(4))] : []))
-    this.database.prepare(`UPDATE agent_references SET title = COALESCE(?, title), updated = COALESCE(?, updated), reply_count = ?, latest_reply_id = MAX(latest_reply_id, ?), unread_id = ?, cached_at = ?, unavailable = 0, baseline_pending = 0 WHERE owner = ? AND profile = ? AND stored_id = ?`).run(summary.title?.slice(0, 512) ?? null, summary.updated ?? null, summary.replyCount, summary.latestReplyId, Number.isFinite(unreadId) ? unreadId : 0, summary.cachedAt, owner, profile, id)
+    this.database.prepare(`UPDATE agent_references SET ask = COALESCE(ask, ?), root_key = CASE WHEN ask IS NULL THEN ? ELSE root_key END, title = COALESCE(?, title), updated = COALESCE(?, updated), reply_count = ?, latest_reply_id = MAX(latest_reply_id, ?), unread_id = ?, cached_at = ?, unavailable = 0, baseline_pending = 0 WHERE owner = ? AND profile = ? AND stored_id = ?`).run(summary.ask === undefined ? null : boundedAgentAsk(summary.ask), summary.ask !== undefined && /^row-(?:0|[1-9]\d*)$/.test(summary.rootKey || '') && Number.isSafeInteger(Number(summary.rootKey!.slice(4))) ? summary.rootKey! : null, summary.title?.slice(0, 512) ?? null, summary.updated ?? null, summary.replyCount, summary.latestReplyId, Number.isFinite(unreadId) ? unreadId : 0, summary.cachedAt, owner, profile, id)
   }
   unavailable(owner: string, profile: string, id: string) {
     this.database.prepare('UPDATE agent_references SET unavailable = 1 WHERE owner = ? AND profile = ? AND stored_id = ?').run(owner, profile, id)
