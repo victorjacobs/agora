@@ -126,6 +126,8 @@ owner-approved storage exception is separate from disposable authentication data
 no prompts, responses, tools or transcript copies are stored. Cached feed rows
 render without loading each chat's messages, then refresh in the background.
 Unread replies use dots and bold reply links, with a New divider in the thread.
+The Agent sidebar entry also shows one dot while known unread replies remain,
+including in the mobile drawer and while another workspace is open.
 Only the visible thread following the latest messages is marked read; read state
 survives reloads and is shared by devices in that same authenticated scope.
 Hermes titles are cached, never rewritten to classify chats. For later/save stays
