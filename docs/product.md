@@ -129,6 +129,8 @@ longer messages. Later prompts, responses, tools, recalled context and image byt
 are excluded. The cache remains separate from disposable authentication data.
 Cached feed rows render without loading each chat's messages, then refresh in the background.
 Unread replies use dots and bold reply links, with a New divider in the thread.
+The Agent sidebar entry also shows one dot while known unread replies remain,
+including in the mobile drawer and while another workspace is open.
 Only the visible thread following the latest messages is marked read; read state
 survives reloads and is shared by devices in that same authenticated scope.
 Hermes titles are cached, never rewritten to classify chats. For later/save stays

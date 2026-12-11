@@ -154,6 +154,41 @@ describe('chat interface', () => {
     expect(client.state.draft).toBe('Classic draft')
     expect(host.textContent).not.toContain('For later')
   })
+  it.each([false, true])('shows an aggregate unread dot on the Agent sidebar destination (mobile=%s)', async mobile => {
+    window.history.replaceState(null, '', '/?view=chat')
+    vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: mobile && query === '(max-width: 760px)' })))
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    let channel!: AgentChannel
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      channel = this
+      this.state.enabled = true
+      this.state.loaded = true
+    })
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    const unmount = cleanup
+    cleanup = () => { unmount(); window.history.replaceState(null, '', '/') }
+    client.state.principal = 'alice'; client.state.launchProfile = 'work'
+    await nextTick(); await nextTick()
+    const destination = host.querySelector<HTMLButtonElement>('.agent-destination')!
+    expect(destination.querySelector('.unread-reply')).toBeNull()
+    channel.state.entries = [
+      { id: 'first', order: 1, created: 1, ask: 'First ask', unread: true },
+      { id: 'second', order: 2, created: 2, ask: 'Second ask', unread: true },
+    ]
+    await nextTick()
+    expect(destination.querySelectorAll('.unread-reply')).toHaveLength(1)
+    const description = destination.getAttribute('aria-describedby')
+    expect(description).toBeTruthy()
+    expect(host.querySelector(`#${description}`)?.textContent).toBe('Unread Agent replies')
+    channel.state.entries[0]!.unread = false; await nextTick()
+    expect(destination.querySelector('.unread-reply')).not.toBeNull()
+    channel.state.entries[1]!.unread = false; await nextTick()
+    expect(destination.querySelector('.unread-reply')).toBeNull()
+    expect(destination.hasAttribute('aria-describedby')).toBe(false)
+    channel.state.entries[0]!.unread = true; await nextTick()
+    channel.dispose(); await nextTick()
+    expect(host.querySelector('.agent-destination .unread-reply')).toBeNull()
+  })
   it('resolves a selected header pin even when the selected chat is not in the loaded list', async () => {
     vi.spyOn(HermesApi.prototype, 'sessions').mockResolvedValue({ sessions: [], total: 0 })
     vi.spyOn(HermesApi.prototype, 'session').mockResolvedValue({ id: 'stored', profile: 'work', pinned: 1 })
