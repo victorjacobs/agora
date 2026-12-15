@@ -79,6 +79,31 @@ The recovery browser fixture now uses a real 500-raw-row capped window and curre
 profile/pin APIs, and still checks missing/cold results, early-warning siblings,
 quoted result delimiters, reconnect, navigation and exact stored placement.
 
+## Layout and scroll stability
+
+Agent-feed prepends retain the current visible ask rather than showing the new
+page's first row. Keep that reading anchor through late preview expansion above
+it; a new placeholder entering the viewport is not a new reader selection.
+Capture before Vue patches, including any scrolling during a pending fetch, and
+adjust by the anchor's remaining displacement so native anchoring is not doubled.
+Ignore unchanged display metadata, hidden workspaces and replaced root owners.
+
+`ChatSurface` observes content, scrollport and footer geometry as well as message
+updates. Layout-only growth follows the latest reply only while the reader is
+following; it does not pull an older reader down. Older transcript pages use a
+retained message anchor, not total-height deltas that include concurrent streaming
+at the tail. Selection/profile replacement invalidates pending positioning.
+
+On mobile, an oversized composer/footer scrolls inside its available height so
+expanded pinned work, drafts and images cannot clip Send. Short-drawer overflow
+uses the drawer's actual container height: a visual-viewport-only keyboard shrink
+does not necessarily change layout-height media queries. Slash-command suggestions
+remain in their owning form but use a fixed, visual-viewport-clamped overlay, so
+the scrolling footer does not clip their options. Reposition on nested scroll and
+form/viewport resize; clean listeners when suggestions close. The maintained Agent
+and mobile-navigation browser smokes cover these geometry regressions with
+fictional fixtures; native iOS keyboard/compositor behavior remains unverified.
+
 ## Default Agent view
 
 Agent is enabled automatically for a verified endpoint/principal/profile and is

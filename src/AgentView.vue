@@ -50,6 +50,31 @@ function status(entry: AgentEntry) {
   return status === 'working' ? 'Running' : status === 'waiting' ? 'Waiting for input' : ''
 }
 function day(entry: AgentEntry) { return new Date(entry.created).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) }
+function loadOlder() { following.value = false; return props.channel.refresh(true) }
+let readingAnchor: HTMLElement | undefined
+watch(() => ({ root: props.state.root, rows: props.state.entries.map(entry => [entry.id, entry.ask, entry.error, replies(entry), entry.unread, status(entry)] as const) }), async (current, previous) => {
+  if (current.root !== previous.root || following.value) { readingAnchor = undefined; return }
+  if (!props.active) return
+  if (current.rows.length === previous.rows.length && current.rows.every((row, index) => row.every((value, field) => value === previous.rows[index]?.[field]))) return
+  const known = new Set(previous.rows.map(row => row[0]))
+  if (!current.rows.some(row => known.has(row[0]))) return
+  const element = feed.value, root = current.root
+  if (!element?.clientHeight) return
+  const bounds = element.getBoundingClientRect()
+  const visible = [...element.querySelectorAll<HTMLElement>('[data-agent-id]')].filter(row => {
+    const rect = row.getBoundingClientRect()
+    return rect.bottom > bounds.top && rect.top < bounds.bottom
+  })
+  const anchor = readingAnchor && visible.includes(readingAnchor) ? readingAnchor : visible.find(row => row.getBoundingClientRect().top >= bounds.top) || visible[0]
+  if (!anchor) return
+  readingAnchor = anchor
+  // Measure before rendering; native anchoring may follow a clipped preview instead.
+  const offset = anchor.getBoundingClientRect().top - bounds.top
+  await nextTick()
+  if (feed.value === element && props.state.root === root && props.active && element.clientHeight && anchor.isConnected) {
+    element.scrollTop += anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - offset
+  }
+})
 watch(() => [props.state.entries.length, props.active], () => {
   if (!props.active) return
   observe()
@@ -93,7 +118,7 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
         <div ref="feedContent">
           <p v-if="state.loading && !state.loaded" class="muted" role="status">Loading…</p>
           <p v-else-if="state.loaded && !state.entries.length" class="muted">What are we getting into?</p>
-          <button v-if="state.hasMore" class="load-more" :disabled="state.loading" @click="channel.refresh(true)">Load older asks</button>
+          <button v-if="state.hasMore" class="load-more" :disabled="state.loading" @click="loadOlder">Load older asks</button>
           <template v-for="(entry, index) in state.entries" :key="entry.id">
             <h2 v-if="index === 0 || day(state.entries[index - 1]!) !== day(entry)" class="agent-day">{{ day(entry) }}</h2>
             <article class="agent-ask" :class="{ selected: state.selected === entry.id }" :data-agent-id="entry.id">

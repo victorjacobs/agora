@@ -18,6 +18,8 @@ const approvals = ['Keep replies concise', 'Use European date formats'].map((tex
 const errors = [], images = [], checks = []
 let quotaCalls = 0, signedOut = false
 const rpcCalls = []
+const layoutTasks = new Map()
+let notesSocket, sequence = 0
 const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 let browser
 try {
@@ -57,12 +59,16 @@ try {
       rpcCalls.push(request)
       let result = {}
       if (request.method === 'session.active_list') result = { sessions: [] }
-      else if (request.method === 'session.resume') result = { session_id: 'runtime-notes', stored_session_id: 'notes', info: { running: false, title: 'Deployment notes', profile_name: 'default' } }
+      else if (request.method === 'session.resume') { notesSocket = ws; result = { session_id: 'runtime-notes', stored_session_id: 'notes', info: { running: false, title: 'Deployment notes', profile_name: 'default' } } }
       else if (request.method === 'session.create') result = { session_id: 'runtime-new', stored_session_id: 'new', info: { running: false, title: 'New chat', profile_name: 'default' } }
       else if (request.method === 'approval.pending') result = { approvals }
       else if (request.method === 'approval.respond') { const index = approvals.findIndex(approval => approval.request_id === request.params.request_id); if (index >= 0) approvals.splice(index, 1); result = { resolved: index >= 0 ? 1 : 0 } }
-      else if (request.method === 'subagent.list') result = { subagents: [] }
+      else if (request.method === 'subagent.list') result = { subagents: [...layoutTasks.values()] }
       else if (request.method === 'process.list') result = { processes: [] }
+      else if (request.method === 'commands.catalog') {
+        assert.deepEqual(request.params, { session_id: 'runtime-notes', profile: 'default' })
+        result = { pairs: Array.from({ length: 60 }, (_, index) => [index === 0 ? '/help' : `/fictional-${index}`, index === 0 ? 'Fictional help' : `Fictional command ${index}`]) }
+      }
       else if (request.method === 'model.options') result = { provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', models: ['fictional'] }] }
       else if (request.method === 'cli.exec') { quotaCalls++; assert.deepEqual(request.params.argv, ['usage', '--provider', 'fixture', '--json', '--profile=default']); result = { blocked: false, code: 0, output: JSON.stringify({ windows: [], details: [] }) } }
       else if (request.method === 'config.get') result = { value: request.params.key === 'prompt' ? 'Ask before publishing.' : 'medium' }
@@ -99,6 +105,32 @@ try {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?session=notes`)
   await page.getByText('The checks passed. Two follow-ups are ready to review.', { exact: true }).waitFor()
   await page.evaluate(() => document.documentElement.style.setProperty('--app-safe-bottom', '34px'))
+  const assertSlashHit = async () => {
+    await page.waitForFunction(() => {
+      const picker = document.querySelector('.slash-picker'), option = picker?.querySelector('[role=option]')
+      if (!option) return false
+      const bounds = option.getBoundingClientRect()
+      return [2, bounds.height / 2, bounds.height - 2].every(y => option.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + y)))
+    })
+    const bounds = await page.locator('.slash-picker').boundingBox()
+    const viewport = await page.evaluate(() => ({ top: visualViewport.offsetTop, bottom: visualViewport.offsetTop + visualViewport.height }))
+    assert.ok(bounds.y >= viewport.top && bounds.y + bounds.height <= viewport.bottom)
+    assert.equal(await page.locator('.slash-picker [role=option]').count(), 50)
+    assert.equal(await page.locator('#prompt').getAttribute('aria-activedescendant'), 'slash-option-0')
+  }
+  await page.locator('#prompt').fill('')
+  await page.locator('#prompt').pressSequentially('/')
+  await page.getByRole('option', { name: '/help Fictional help', exact: true }).waitFor({ state: 'visible' })
+  await assertSlashHit()
+  await destination('Settings')
+  assert.equal(await page.locator('.slash-picker').isVisible(), false)
+  await destination('Chat')
+  assert.equal(await page.locator('#prompt').inputValue(), '/')
+  await assertSlashHit()
+  await page.getByRole('option', { name: '/help Fictional help', exact: true }).click()
+  assert.equal(await page.locator('#prompt').inputValue(), '/help ')
+  assert.equal(await page.locator('.slash-picker').count(), 0)
+  checks.push('Slash inventory uses commands.catalog with runtime/profile; 50-result list escapes bounded footer, first option edge-hit-tests and ordinary click fills draft')
   await page.locator('#prompt').fill('Keep this unsent draft')
   await page.locator('#prompt').blur()
   await page.locator('.transcript').evaluate(el => { el.scrollTop = 0 })
@@ -220,6 +252,79 @@ try {
     assert.equal(await page.locator('.attachment-preview img').count(), 1)
   }
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 0 } })
+  for (let index = 0; index < 3; index++) {
+    const task = { subagent_id: `layout-${index}`, goal: `Review the fictional layout evidence ${index + 1}`, status: 'running', model: 'fixture' }
+    layoutTasks.set(task.subagent_id, task)
+    notesSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'subagent.start', session_id: 'runtime-notes', seq: ++sequence, payload: task } }))
+  }
+  await page.locator('.pinned-work .subagents-summary').click()
+  await prompt.focus()
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 390 })
+    window.visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--app-height') === '390px')
+  const crowdedFooter = page.locator('main > .chat-surface .composer-footer')
+  const crowdedBounds = await crowdedFooter.boundingBox()
+  assert.ok(crowdedBounds.y >= 56 && crowdedBounds.y + crowdedBounds.height <= 390)
+  assert.ok(await crowdedFooter.evaluate(element => element.scrollHeight > element.clientHeight), 'Crowded composer scrolls inside its available height')
+  await crowdedFooter.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await page.locator('.send').click({ trial: true })
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  await prompt.fill('')
+  await prompt.pressSequentially('/')
+  await assertSlashHit()
+  await crowdedFooter.evaluate(element => { element.scrollTop = 0 })
+  await assertSlashHit()
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 350 })
+    window.visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--app-height') === '350px')
+  await assertSlashHit()
+  const listBounds = await page.locator('.slash-picker [role=listbox]').boundingBox()
+  const footerScroll = await crowdedFooter.evaluate(element => element.scrollTop)
+  await page.mouse.move(listBounds.x + listBounds.width / 2, listBounds.y + listBounds.height / 2)
+  await page.mouse.wheel(0, 200)
+  await page.waitForFunction(() => document.querySelector('.slash-picker [role=listbox]').scrollTop > 0)
+  assert.equal(await crowdedFooter.evaluate(element => element.scrollTop), footerScroll)
+  await page.mouse.wheel(0, -600)
+  await page.waitForFunction(() => document.querySelector('.slash-picker [role=listbox]').scrollTop === 0)
+  await assertSlashHit()
+  assert.equal(await crowdedFooter.evaluate(element => getComputedStyle(element).overflowY), 'auto')
+  assert.ok(await crowdedFooter.evaluate(element => element.scrollHeight > element.clientHeight))
+  const slashPath = resolve(output, 'mobile-short-slash.png')
+  await page.screenshot({ path: slashPath, clip: { x: 0, y: 0, width: 390, height: 350 } })
+  images.push({ path: slashPath, view: 'Slash commands escape crowded pinned-work/image footer after internal scroll and visual-only resize', viewport: page.viewportSize(), simulatedVisualViewportHeight: 350, browser: browser.version(), data: 'Fictional actual Vue fixture; no physical keyboard' })
+  await page.getByRole('option', { name: '/help Fictional help', exact: true }).click()
+  assert.equal(await prompt.inputValue(), '/help ')
+  assert.equal(await page.locator('.slash-picker').count(), 0)
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  await prompt.fill(longDraft)
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 390 })
+    window.visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--app-height') === '390px')
+  checks.push('Crowded pinned-work/image footer remains bounded and scrollable; slash first option edge-hit-tests after footer scroll and visual-only 390→350px resize, normal click selects without document scroll')
+  await open()
+  await page.mouse.move(100, 200); await page.mouse.wheel(0, 600)
+  await page.waitForFunction(() => document.querySelector('.conversation-drawer .sidebar').scrollTop > 0)
+  const shortAccount = await sheet.locator('.drawer-account').boundingBox()
+  assert.ok(shortAccount.y >= 0 && shortAccount.y + shortAccount.height <= 390, 'Account controls remain reachable when only the visual viewport shrinks')
+  assert.equal(await page.evaluate(() => innerHeight === 844 && scrollY === 0), true)
+  await sheet.getByRole('button', { name: 'Sign out', exact: true }).click({ trial: true })
+  await page.keyboard.press('Escape'); await closed()
+  await page.evaluate(() => { delete window.visualViewport.height; window.visualViewport.dispatchEvent(new Event('resize')) })
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--app-height') === '844px')
+  for (const [id] of layoutTasks) {
+    notesSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'subagent.complete', session_id: 'runtime-notes', seq: ++sequence, payload: { subagent_id: id, status: 'completed', summary: 'Fictional layout check finished.' } } }))
+  }
+  layoutTasks.clear()
+  await page.locator('.pinned-work').waitFor({ state: 'hidden' })
+  assert.equal(await prompt.inputValue(), longDraft)
+  assert.equal(await page.locator('.attachment-preview img').count(), 1)
+  checks.push('Visual-only shrink 844→390px: oversized draft/image composer scrolls internally to Send; actual drawer wheel reaches account controls while layout viewport and document remain stationary')
   // Application gesture isolation, not WebKit/native edge-history acceptance.
   const touch = async (type, x = 2, y = 200) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }] })
   await touch('touchStart'); await touch('touchMove', 38); await touch('touchEnd')

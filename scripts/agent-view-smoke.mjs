@@ -97,8 +97,9 @@ try {
         } else {
           const before = Number(url.searchParams.get('before'))
           const ids = url.searchParams.getAll('id')
-          const entries = references.filter(row => ids.length ? ids.includes(row.id) : !before || row.order < before).slice(-40)
-          result = { scope, principal, profile: 'work', entries, hasMore: false }
+          const available = references.filter(row => ids.length ? ids.includes(row.id) : !before || row.order < before)
+          const entries = available.slice(-40)
+          result = { scope, principal, profile: 'work', entries, hasMore: !ids.length && available.length > entries.length }
         }
       } else if (path === '/api/sessions') result = { sessions: [...rows].filter(([, row]) => row.messages.length).map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: id === 'main', last_active: now / 1000 })), total: rows.size, offset: Number(url.searchParams.get('offset')), limit: 20 }
       else if (/^\/api\/sessions\/[^/]+$/.test(path)) { const id = path.split('/')[3]; if (!rows.has(id)) return route.fulfill({ status: 404, json: {} }); result = { id, profile: 'work', title: rows.get(id).title, pinned: id === 'main' } }
@@ -712,6 +713,28 @@ try {
   await feedPage.setViewportSize({ width: 390, height: 600 })
   await feedPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.equal(await feedPage.locator('.agent-feed').evaluate(element => element.scrollTop), readerTop, 'A reader who scrolls up is not pulled back down by resizing')
+  for (let index = 0; index < 60; index++) {
+    const id = `older-feed-${index}`
+    rows.set(id, { title: `Pagination ask ${index}`, messages: [{ id: 1, role: 'user', content: `Pagination ask ${index}: keep the current ask in view when loading an earlier page.` }], running: false })
+    references.push({ id, order: ++order, created: now + index * 1000 })
+  }
+  await feedPage.goto(`${origin}/?view=agent`)
+  await feedPage.locator('[data-agent-id=older-feed-59]').waitFor()
+  await feedPage.locator('.agent-feed').evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')) })
+  await feedPage.waitForFunction(() => {
+    const feed = document.querySelector('.agent-feed'), bounds = feed.getBoundingClientRect()
+    return [...feed.querySelectorAll('.agent-ask')].filter(ask => {
+      const rect = ask.getBoundingClientRect(); return rect.bottom > bounds.top - 120 && rect.top < bounds.bottom + 120
+    }).every(ask => !ask.textContent.includes('Loading chat…'))
+  })
+  await feedPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const anchor = feedPage.locator('.agent-ask').first(), anchorId = await anchor.getAttribute('data-agent-id'), anchorBefore = await anchor.boundingBox()
+  await feedPage.getByRole('button', { name: 'Load older asks', exact: true }).click()
+  await feedPage.waitForFunction(() => document.querySelectorAll('.agent-ask').length > 40)
+  await feedPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const anchorAfter = await feedPage.locator(`[data-agent-id="${anchorId}"]`).boundingBox()
+  assert.ok(Math.abs(anchorAfter.y - anchorBefore.y) <= 2, `Older asks moved the current card by ${anchorAfter.y - anchorBefore.y}px`)
+  await capture(feedPage, 'mobile-agent-older-anchored')
   await scrolling.close()
   assert.deepEqual(errors, [])
   const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic deep links/drafts and ordinary Main unchanged; confirmed Agent members stay hidden in ordinary lists; explicit Open chat remains available', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'Chat/Agent navigation preserves running work and membership', 'fresh root defaults to Agent; legacy false preference ignored; removed Experimental checkbox absent', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }

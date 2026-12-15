@@ -210,6 +210,50 @@ it('shows proven reply totals, includes followups, and does not count activity-o
   child.hasOlder = true; await nextTick()
   expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('Replies')
 })
+it.each([0, 50])('anchors the visible ask when older pages arrive after the reader moves %s pixels', async movement => {
+  const { host, state, channel } = fixture()
+  await nextTick(); await nextTick()
+  const feed = host.querySelector<HTMLElement>('.agent-feed')!
+  Object.defineProperties(feed, { scrollHeight: { configurable: true, value: 1500 }, clientHeight: { configurable: true, value: 400 } })
+  vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 400 } as DOMRect)
+  const anchor = host.querySelector<HTMLElement>('[data-agent-id=root]')!
+  vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top: 80 + (host.querySelectorAll('.agent-ask').length - 1) * 100 - feed.scrollTop, bottom: 180 + (host.querySelectorAll('.agent-ask').length - 1) * 100 - feed.scrollTop } as DOMRect))
+  state.hasMore = true
+  feed.scrollTop = 0; feed.dispatchEvent(new Event('scroll'))
+  await nextTick()
+  const pending = deferred<void>()
+  const refresh = vi.spyOn(channel, 'refresh').mockImplementation(async () => {
+    await pending.promise
+    state.entries.unshift({ id: 'older', order: 0, created: 1, ask: 'Earlier ask' })
+  })
+  host.querySelector<HTMLButtonElement>('.load-more')!.click()
+  feed.scrollTop = movement; feed.dispatchEvent(new Event('scroll'))
+  const before = anchor.getBoundingClientRect().top
+  pending.resolve()
+  await vi.waitFor(() => expect(host.querySelectorAll('.agent-ask')).toHaveLength(2))
+  await nextTick(); await nextTick()
+  expect(refresh).toHaveBeenCalledWith(true)
+  expect(anchor.getBoundingClientRect().top).toBe(before)
+  expect(feed.scrollTop).toBe(100 + movement)
+})
+it('keeps the original reading anchor while newly prepended previews expand above it', async () => {
+  const { host, state } = fixture()
+  await nextTick(); await nextTick()
+  const feed = host.querySelector<HTMLElement>('.agent-feed')!
+  Object.defineProperties(feed, { scrollHeight: { configurable: true, value: 1500 }, clientHeight: { configurable: true, value: 400 } })
+  vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 400 } as DOMRect)
+  const anchor = host.querySelector<HTMLElement>('[data-agent-id=root]')!
+  vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top: 80 + (host.querySelector('[data-agent-id=older]')?.textContent?.includes('Expanded') ? 100 : 0) - feed.scrollTop, bottom: 180 + (host.querySelector('[data-agent-id=older]')?.textContent?.includes('Expanded') ? 100 : 0) - feed.scrollTop } as DOMRect))
+  feed.scrollTop = 0; feed.dispatchEvent(new Event('scroll'))
+  state.entries.unshift({ id: 'older', order: 0, created: 1, ask: 'Short preview' })
+  await nextTick(); await nextTick()
+  const older = host.querySelector<HTMLElement>('[data-agent-id=older]')!
+  vi.spyOn(older, 'getBoundingClientRect').mockReturnValue({ top: 20, bottom: 70 } as DOMRect)
+  state.entries[0]!.ask = 'Expanded preview'
+  await nextTick(); await nextTick()
+  expect(anchor.getBoundingClientRect().top).toBe(80)
+  expect(feed.scrollTop).toBe(100)
+})
 it('does not pull a reader when only reply totals or errors change', async () => {
   const { host, state } = fixture()
   await nextTick()

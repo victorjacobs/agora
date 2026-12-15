@@ -19,6 +19,9 @@ const emit = defineEmits<{ focus: []; blur: []; following: [value: boolean] }>()
 const transcript = ref<HTMLElement>()
 const scrolling = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
+const transcriptContent = ref<HTMLElement>()
+const footer = ref<HTMLElement>()
+let resizeObserver: ResizeObserver | undefined
 const attachments = ref<InstanceType<typeof ImageAttachments>>()
 const slashPicker = ref<InstanceType<typeof SlashCommands>>()
 const composerFocused = ref(false)
@@ -61,7 +64,35 @@ const actionsDisabled = computed(() => props.disabled || props.state.connection 
 function scrollElement() { return inlineScrolling.value ? scrolling.value : transcript.value }
 function trackScroll() { const element = scrollElement(); if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
 async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element) element.scrollTop = element.scrollHeight; following.value = true }
-async function loadOlder() { const element = scrollElement(), height = element?.scrollHeight || 0, top = element?.scrollTop || 0; following.value = false; await props.chat.older(); await nextTick(); if (element) element.scrollTop = top + element.scrollHeight - height }
+function visibleHistoryAnchor(element: HTMLElement) {
+  const top = element.getBoundingClientRect().top
+  const row = [...(transcriptContent.value?.querySelectorAll<HTMLElement>(':scope > .message, :scope > .background-tasks') || [])].find(row => {
+    const bounds = row.getBoundingClientRect()
+    return bounds.bottom > top && bounds.top < top + element.clientHeight
+  })
+  return row ? { row, top: row.getBoundingClientRect().top - top } : undefined
+}
+let olderPosition: { element: HTMLElement; anchor: ReturnType<typeof visibleHistoryAnchor> } | undefined
+watch(() => [props.state.selected, props.state.profile], () => { olderPosition = undefined }, { flush: 'sync' })
+// Capture before Vue patches the prepend, including any reading movement while it was pending.
+watch(displayedItems, () => { if (olderPosition) olderPosition.anchor = visibleHistoryAnchor(olderPosition.element) }, { flush: 'pre' })
+async function loadOlder() {
+  const element = scrollElement(), selected = props.state.selected, profile = props.state.profile
+  if (!element || olderPosition) return
+  const position = { element, anchor: visibleHistoryAnchor(element) }
+  olderPosition = position
+  following.value = false
+  try {
+    await props.chat.older()
+    await nextTick()
+    if (olderPosition !== position || selected !== props.state.selected || profile !== props.state.profile || element !== scrollElement()) return
+    const anchor = position.anchor
+    if (anchor?.row.isConnected && element.contains(anchor.row)) {
+      const shift = anchor.row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.top
+      element.scrollTop += shift
+    }
+  } finally { if (olderPosition === position) olderPosition = undefined }
+}
 async function send() {
   const { state, chat } = props
   if (props.disabled) return
@@ -86,14 +117,21 @@ watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, pro
 watch(() => props.state.selected, () => { following.value = true; void scrollToLatest() })
 watch([() => props.state.draft, composer, () => props.mobile, () => props.inlineReply], resizeComposer, { flush: 'post' })
 watch(following, value => emit('following', value), { flush: 'post' })
-onMounted(() => { window.addEventListener('resize', resizeComposer); emit('following', following.value) })
-onBeforeUnmount(() => { window.removeEventListener('resize', resizeComposer); emit('following', false) })
+onMounted(() => {
+  window.addEventListener('resize', resizeComposer)
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => { if (scrollElement()?.clientHeight) void scrollToLatest(false) })
+    for (const element of [scrolling.value, transcript.value, transcriptContent.value, footer.value]) if (element) resizeObserver.observe(element)
+  }
+  emit('following', following.value)
+})
+onBeforeUnmount(() => { resizeObserver?.disconnect(); window.removeEventListener('resize', resizeComposer); emit('following', false) })
 </script>
 <template>
   <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'inline-reply': inlineReply, 'inline-flow': inlineScrolling }">
     <div ref="scrolling" class="chat-scroll" :tabindex="inlineScrolling ? 0 : undefined" :aria-label="inlineScrolling ? 'Chat messages' : undefined" @scroll="inlineScrolling && trackScroll()">
       <div v-if="!composerOnly" ref="transcript" class="transcript" :tabindex="inlineScrolling ? undefined : 0" :aria-label="inlineScrolling ? undefined : 'Chat messages'" @scroll="trackScroll">
-        <div class="conversation-width">
+        <div ref="transcriptContent" class="conversation-width">
           <button v-if="state.hasOlder" class="older-button" :disabled="state.olderLoading || state.connection !== 'ready'" @click="loadOlder">{{ state.olderLoading ? 'Loading…' : '↑ Load older messages' }}</button>
           <div v-if="!state.messages.length && !state.running" class="empty-conversation">
             <h2>What are we getting into?</h2>
@@ -115,7 +153,7 @@ onBeforeUnmount(() => { window.removeEventListener('resize', resizeComposer); em
         </div>
       </div>
 
-      <footer class="composer-footer">
+      <footer ref="footer" class="composer-footer">
         <div v-if="state.compressing" class="compression-status conversation-width" role="status" :title="state.compressionDetail"><span class="session-indicator" aria-hidden="true"></span><span>Compressing context…</span></div>
         <div v-if="runningTasks.length || activeProcesses.length || state.processError" class="pinned-work conversation-width">
           <div v-if="runningTasks.length" class="pinned-tasks">
