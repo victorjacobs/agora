@@ -270,6 +270,52 @@ describe('chat interface', () => {
     expect(host.querySelector('.conversation-edge')).not.toBeNull()
     expect(sheet.classList.contains('conversation-drawer')).toBe(true)
   })
+  it.each([
+    ['iPhone installed display mode', 'iPhone', 5, true, false, true, true],
+    ['iPad installed legacy mode', 'Macintosh', 5, false, true, true, true],
+    ['Android', 'Android', 5, true, false, true, false],
+    ['Safari', 'iPhone', 5, false, false, true, false],
+    ['touch iPad Safari', 'Macintosh', 5, false, false, true, false],
+    ['desktop', 'Macintosh', 0, true, false, false, false],
+  ] as const)('cancels only the admitted closed installed-iOS edge start: %s', async (_name, userAgent, maxTouchPoints, displayMode, legacyStandalone, narrow, cancelStart) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: maxTouchPoints })
+    Object.defineProperty(navigator, 'standalone', { configurable: true, value: legacyStandalone })
+    vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)' ? narrow : query === '(display-mode: standalone)' && displayMode })))
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
+    const { host } = mountApp()
+    const unmount = cleanup
+    cleanup = () => { unmount(); Reflect.deleteProperty(navigator, 'maxTouchPoints'); Reflect.deleteProperty(navigator, 'standalone'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
+    await nextTick()
+    const start = (target: EventTarget, x: number) => {
+      const event = new Event('touchstart', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', { value: [{ identifier: 0, clientX: x, clientY: 200 }] })
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(start(host.querySelector('main')!, 40)).toBe(false)
+    const edge = host.querySelector('.conversation-edge')
+    if (edge) {
+      expect(start(edge, 21)).toBe(false)
+      expect(start(edge, 2)).toBe(cancelStart)
+      expect(host.querySelector<HTMLDialogElement>('.navigation-sheet')!.open).toBe(false)
+      window.dispatchEvent(new Event('touchcancel'))
+      const modal = document.createElement('dialog')
+      modal.open = true; host.append(modal)
+      expect(start(edge, 2)).toBe(false)
+      modal.remove()
+    } else expect(cancelStart).toBe(false)
+    if (narrow) {
+      host.querySelector<HTMLButtonElement>('.mobile-menu')!.click()
+      await nextTick()
+      const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
+      expect(sheet.open).toBe(true)
+      expect(start(sheet, 2)).toBe(false)
+    }
+  })
   it('does not intercept ordinary iOS Safari and removes an installed-PWA drag on auth or breakpoint changes', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
     let installed = false, narrow = true
@@ -302,7 +348,7 @@ describe('chat interface', () => {
     await nextTick()
     const installedSheet = installedHost.querySelector<HTMLDialogElement>('.navigation-sheet')!
     const gesture = () => {
-      const start = new Event('touchstart', { bubbles: true })
+      const start = new Event('touchstart', { bubbles: true, cancelable: true })
       Object.defineProperty(start, 'touches', { value: [{ identifier: 0, clientX: 2, clientY: 200 }] })
       installedHost.querySelector('.conversation-edge')!.dispatchEvent(start)
       const move = new Event('touchmove', { cancelable: true })

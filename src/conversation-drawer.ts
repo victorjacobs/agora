@@ -1,9 +1,17 @@
+function isIOS(userAgent: string, maxTouchPoints: number) {
+  return /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
+}
+
 export function edgeOpeningAllowed(userAgent: string, maxTouchPoints: number, standalone: boolean) {
-  const ios = /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
-  return !ios || standalone
+  return !isIOS(userAgent, maxTouchPoints) || standalone
+}
+
+export function edgeStartCancellationRequired(userAgent: string, maxTouchPoints: number, standalone: boolean) {
+  return isIOS(userAgent, maxTouchPoints) && standalone
 }
 
 interface DrawerGestureOptions {
+  cancelOpeningStart?: () => boolean
   enabled: () => boolean
   open: () => boolean
   width: () => number
@@ -73,6 +81,12 @@ export function createDrawerGesture(options: DrawerGestureOptions) {
     if (!options.enabled() || event.touches.length !== 1 || opening === options.open()) return
     const point = event.touches[0]!
     if (opening && (point.clientX < 0 || point.clientX > 20)) return
+    if (opening && options.cancelOpeningStart?.()) {
+      // WebKit can claim native Back before the horizontal intent threshold.
+      if (!event.cancelable) return
+      event.preventDefault()
+      if (!event.defaultPrevented) return
+    }
     active = { id: point.identifier, x: point.clientX, y: point.clientY, opening, claimed: false, progress: opening ? 0 : 1 }
     window.addEventListener('touchmove', move, { passive: false })
     window.addEventListener('touchend', end)

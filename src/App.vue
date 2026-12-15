@@ -22,7 +22,7 @@ import MemoryView from './MemoryView.vue'
 import { memoryApprovals, type MemoryApproval } from './hermes/memory'
 import SignInPage from './SignInPage.vue'
 import type { SessionRow } from './hermes/types'
-import { createDrawerGesture, edgeOpeningAllowed } from './conversation-drawer'
+import { createDrawerGesture, edgeOpeningAllowed, edgeStartCancellationRequired } from './conversation-drawer'
 
 const state = reactive(initialState())
 const chat = new ChatClient(state)
@@ -159,9 +159,11 @@ const drawerProgress = ref(1)
 const drawerDragging = ref(false)
 const otherModalOpen = ref(false)
 const standalone = window.matchMedia('(display-mode: standalone)')
-const edgeSupported = computed(() => edgeOpeningAllowed(navigator.userAgent, navigator.maxTouchPoints, standalone.matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone)))
+const installed = computed(() => standalone.matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone))
+const edgeSupported = computed(() => edgeOpeningAllowed(navigator.userAgent, navigator.maxTouchPoints, installed.value))
 const drawerEnabled = computed(() => mobile.value && !showSignIn.value && !checkingSession.value && !switcherOpen.value && !otherModalOpen.value)
 const drawer = createDrawerGesture({
+  cancelOpeningStart: () => edgeStartCancellationRequired(navigator.userAgent, navigator.maxTouchPoints, installed.value),
   enabled: () => drawerEnabled.value,
   open: () => sidebarOpen.value,
   width: () => navigationSheet.value?.querySelector<HTMLElement>('#mobile-navigation-content')?.getBoundingClientRect().width || Math.min(window.innerWidth * 0.82, 360),
@@ -334,7 +336,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
   </main>
   <SignInPage v-else-if="showSignIn" :login-url="loginUrl" :connection="state.connection" :error="state.error" @retry="chat.connect()" />
   <div v-else class="shell">
-    <div v-if="drawerEnabled && edgeSupported && (!sidebarOpen || drawerDragging)" class="conversation-edge" aria-hidden="true" @touchstart.passive="startDrawer($event, true)"></div>
+    <div v-if="drawerEnabled && edgeSupported && (!sidebarOpen || drawerDragging)" class="conversation-edge" aria-hidden="true" @touchstart="startDrawer($event, true)"></div>
     <dialog ref="navigationSheet" class="navigation-sheet" :class="{ 'conversation-drawer': mobile, 'drawer-dragging': drawerDragging }" :style="mobile ? { '--drawer-progress': drawerProgress } : undefined" @touchstart.passive="startDrawer($event, false)" aria-label="Navigation" @cancel.prevent="closeSidebar" @close="closeSidebar" @click="($event.target === navigationSheet) && closeSidebar()"><div id="mobile-navigation-content"></div></dialog>
     <nav v-if="!mobile" class="app-rail" aria-label="Application views">
       <button :class="{ active: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" aria-label="Chat" title="Chat" @click="view = 'chat'; closeSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg><span class="rail-label">Chat</span></button>

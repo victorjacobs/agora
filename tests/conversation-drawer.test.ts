@@ -3,18 +3,68 @@ import { createDrawerGesture, edgeOpeningAllowed } from '../src/conversation-dra
 
 let dispose = () => {}
 afterEach(() => { dispose(); vi.restoreAllMocks() })
-function touch(type: string, x: number, y = 200, count = 1) {
-  const event = new Event(type, { cancelable: true })
+function touch(type: string, x: number, y = 200, count = 1, cancelable = true) {
+  const event = new Event(type, { cancelable })
   Object.defineProperty(event, 'touches', { value: Array.from({ length: count }, (_, identifier) => ({ identifier, clientX: x, clientY: y })) })
   return event as TouchEvent
 }
-function setup() {
+function setup(cancelOpeningStart = () => false) {
   let enabled = true, open = false
   const move = vi.fn(), settle = vi.fn((value: boolean) => { open = value })
-  const gesture = createDrawerGesture({ enabled: () => enabled, open: () => open, width: () => 320, move, reveal: () => { open = true }, settle })
+  const gesture = createDrawerGesture({ cancelOpeningStart, enabled: () => enabled, open: () => open, width: () => 320, move, reveal: () => { open = true }, settle })
   dispose = gesture.dispose
   return { gesture, move, settle, disable: () => { enabled = false } }
 }
+it('cancels an opted-in edge start before movement without revealing until horizontal intent', () => {
+  const { gesture, move, settle } = setup(() => true)
+  const start = touch('touchstart', 2)
+  gesture.start(start, true)
+  expect(start.defaultPrevented).toBe(true)
+  window.dispatchEvent(touch('touchmove', 8))
+  expect(move).not.toHaveBeenCalled()
+  window.dispatchEvent(touch('touchmove', 60))
+  expect(move).toHaveBeenLastCalledWith(58 / 320, true)
+  window.dispatchEvent(touch('touchend', 60, 200, 0))
+  expect(settle).toHaveBeenLastCalledWith(true)
+})
+it.each(['non-cancelable', 'passive'] as const)('abandons opted-in opening when initial cancellation fails: %s', mode => {
+  const { gesture, move, settle } = setup(() => true)
+  const start = touch('touchstart', 2, 200, 1, mode !== 'non-cancelable')
+  const target = document.createElement('div')
+  target.addEventListener('touchstart', event => gesture.start(event as TouchEvent, true), { passive: mode === 'passive' })
+  target.dispatchEvent(start)
+  expect(start.defaultPrevented).toBe(false)
+  expect(window.dispatchEvent(touch('touchmove', 60))).toBe(true)
+  window.dispatchEvent(touch('touchend', 60, 200, 0))
+  expect(move).not.toHaveBeenCalled()
+  expect(settle).not.toHaveBeenCalled()
+})
+it('limits early cancellation to admitted opening and preserves vertical rejection and closing defaults', () => {
+  const { gesture, move, disable } = setup(() => true)
+  for (const start of [touch('touchstart', -1), touch('touchstart', 21), touch('touchstart', 2, 200, 2)]) {
+    gesture.start(start, true)
+    expect(start.defaultPrevented).toBe(false)
+  }
+  const vertical = touch('touchstart', 20)
+  gesture.start(vertical, true)
+  expect(vertical.defaultPrevented).toBe(true)
+  expect(window.dispatchEvent(touch('touchmove', 22, 240))).toBe(true)
+  expect(window.dispatchEvent(touch('touchmove', 80, 240))).toBe(true)
+  expect(move).not.toHaveBeenCalled()
+  gesture.start(touch('touchstart', 2), true)
+  window.dispatchEvent(touch('touchmove', 60))
+  window.dispatchEvent(touch('touchend', 60, 200, 0))
+  const alreadyOpen = touch('touchstart', 2), closing = touch('touchstart', 250)
+  gesture.start(alreadyOpen, true)
+  expect(alreadyOpen.defaultPrevented).toBe(false)
+  gesture.start(closing, false)
+  expect(closing.defaultPrevented).toBe(false)
+  gesture.reset()
+  disable()
+  const disabled = touch('touchstart', 2)
+  gesture.start(disabled, true)
+  expect(disabled.defaultPrevented).toBe(false)
+})
 it('leaves Safari history alone outside installed iOS and supports desktop-class iPad detection', () => {
   expect(edgeOpeningAllowed('iPhone', 5, false)).toBe(false)
   expect(edgeOpeningAllowed('iPhone', 5, true)).toBe(true)
