@@ -48,6 +48,11 @@ the latest saved prompt, including recalled-context removal and image references
 The comparison allows the snapshot producer's outer-whitespace trimming but keeps
 attachment identity and all durable repeated rows. This prevents a second,
 untimestamped user row from splitting one assistant turn during recovery.
+Normalize ordinary history rows' null/empty `display_kind` to the same absent
+kind used by inflight snapshots, and null `display_metadata` to absent metadata.
+Otherwise identical saved and recovered prompts compare as different kinds and
+the untimestamped inflight copy is appended after assistant activity. Nonempty
+typed kinds remain intact; this does not globally deduplicate matching text.
 
 `tests/app.test.ts` covers ordering, counts, sanitization, disclosure choices and
 historical live-state isolation. `scripts/agent-view-smoke.mjs` now includes
