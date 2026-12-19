@@ -40,7 +40,7 @@ it('migrates legacy references additively and baselines their existing assistant
   expect(store.get('owner', 'work', 'legacy')).toMatchObject({ readThrough: 20, unread: true, unreadKey: 'row-30' })
   store.close()
   const database = new DatabaseSync(path)
-  expect(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name)).toEqual(['agent_references'])
+  expect(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name)).toEqual(['agent_references', 'agent_model_preferences'])
   const fields = database.prepare('PRAGMA table_info(agent_references)').all().map(row => row.name)
   expect(fields).not.toEqual(expect.arrayContaining(['content', 'messages', 'prompt', 'credentials']))
   database.close()
@@ -70,6 +70,20 @@ it.each([
   }
   store.close()
   expect(readFileSync(path).toString()).not.toMatch(/data:image|aGVs|aG Vs|bG8|LATER ASK|Ambiguous caption/)
+})
+
+it('persists only scoped model tokens across reopening the durable store', () => {
+  const directory = mkdtempSync(join(process.env.TMPDIR!, 'agora-model-')); directories.push(directory)
+  const path = join(directory, 'app.sqlite')
+  let store = new AgentStore(path)
+  expect(store.modelPreference('owner', 'work')).toBeNull()
+  expect(store.saveModelPreference('owner', 'work', { model: 'org/model:latest', provider: 'configured' })).toEqual({ model: 'org/model:latest', provider: 'configured' })
+  store.close(); store = new AgentStore(path)
+  expect(store.modelPreference('owner', 'work')).toEqual({ model: 'org/model:latest', provider: 'configured' })
+  expect(store.modelPreference('other', 'work')).toBeNull()
+  expect(store.modelPreference('owner', 'other')).toBeNull()
+  for (const model of ['', '--flag', 'two tokens', 'x\u0000y', 'x'.repeat(513)]) expect(() => store.saveModelPreference('owner', 'work', { model, provider: 'configured' })).toThrow()
+  store.close()
 })
 
 const directories: string[] = []

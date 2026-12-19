@@ -23,6 +23,10 @@ export function agentOwner(endpoint: string, value: unknown): string {
   return createHash('sha256').update(JSON.stringify([endpoint, agentPrincipal(value)])).digest('hex')
 }
 
+export interface AgentModelPreference { model: string; provider: string }
+export function validAgentModelToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\s\u0000-\u001f\u007f]/u.test(value) && !value.startsWith('--')
+}
 export interface AgentReference { id: string; order: number; created: number; title?: string; ask?: string; rootKey?: string; updated?: number; replyCount: number | null; latestReplyId: number; readThrough: number; unread: boolean; unreadKey?: string; cachedAt: number; unavailable: boolean }
 export interface AgentSummary { title?: string; ask?: string; rootKey?: string; updated?: number; replyCount: number | null; latestReplyId: number; assistantIds: number[]; cachedAt: number }
 function reference(row: Record<string, unknown>): AgentReference {
@@ -46,6 +50,10 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS agent_references (
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
         stored_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(owner, profile, stored_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS agent_model_preferences (
+        owner TEXT NOT NULL, profile TEXT NOT NULL, model TEXT NOT NULL, provider TEXT NOT NULL,
+        PRIMARY KEY(owner, profile)
       ) STRICT;`)
     const columns = new Set(this.database.prepare('PRAGMA table_info(agent_references)').all().map(row => row.name))
     const additions: Record<string, string> = { title: 'TEXT', ask: 'TEXT', root_key: 'TEXT', updated: 'INTEGER', reply_count: 'INTEGER', latest_reply_id: 'INTEGER NOT NULL DEFAULT 0', read_through: 'INTEGER NOT NULL DEFAULT 0', unread_id: 'INTEGER NOT NULL DEFAULT 0', cached_at: 'INTEGER NOT NULL DEFAULT 0', unavailable: 'INTEGER NOT NULL DEFAULT 0', baseline_pending: 'INTEGER NOT NULL DEFAULT 1' }
@@ -78,6 +86,15 @@ export class AgentStore {
   }
   unavailable(owner: string, profile: string, id: string) {
     this.database.prepare('UPDATE agent_references SET unavailable = 1 WHERE owner = ? AND profile = ? AND stored_id = ?').run(owner, profile, id)
+  }
+  modelPreference(owner: string, profile: string): AgentModelPreference | null {
+    const row = this.database.prepare('SELECT model, provider FROM agent_model_preferences WHERE owner = ? AND profile = ?').get(owner, profile)
+    return row ? { model: String(row.model), provider: String(row.provider) } : null
+  }
+  saveModelPreference(owner: string, profile: string, choice: AgentModelPreference) {
+    if (!validAgentModelToken(choice.model) || !validAgentModelToken(choice.provider)) throw new Error('Invalid model preference.')
+    this.database.prepare('INSERT INTO agent_model_preferences(owner, profile, model, provider) VALUES (?, ?, ?, ?) ON CONFLICT(owner, profile) DO UPDATE SET model = excluded.model, provider = excluded.provider').run(owner, profile, choice.model, choice.provider)
+    return this.modelPreference(owner, profile)!
   }
   close() { this.database.close() }
 }

@@ -4,12 +4,13 @@ import { HermesApi } from './api'
 import { Gateway } from './gateway'
 import { slashCommand } from './commands'
 import { conversationTurns, historyMessages } from './transcript'
+import type { ModelChoice } from './settings'
 import type { HistoryPage, Message, SessionRow } from './types'
 
 type ReadingObservation = { reading: boolean; acknowledgement?: number }
 export type AgentClient = Pick<ChatClient, keyof ChatClient>
 export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; title?: string; updated?: number; latestReplyId?: number; readThrough?: number; cachedAt?: number; replyCount?: number; unread?: boolean; unreadKey?: string; error?: string }
-type Metadata = { scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean; summaryCache?: boolean; summaryPending?: boolean }
+type Metadata = { modelPreference?: ModelChoice | null; scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean; summaryCache?: boolean; summaryPending?: boolean }
 type EntryMetadata = Omit<Metadata, 'entries' | 'hasMore'> & { entry: unknown }
 // Slack-style replies are visible user/assistant turns after the initial ask,
 // not raw rows, tool calls, reasoning-only turns or system notices.
@@ -28,7 +29,7 @@ export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof ini
   return visibleReplies(state.messages)
 }
 export function agentChannelState() {
-  return { entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', summaryCache: false, root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
+  return { modelPreference: undefined as ModelChoice | null | undefined, modelReady: false, modelRestoring: false, modelError: '', modelSaving: false, entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', summaryCache: false, root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
 }
 export type AgentChannelState = ReturnType<typeof agentChannelState>
 function reference(value: unknown): AgentEntry {
@@ -56,7 +57,21 @@ function cachedReference(value: unknown, cache: boolean): AgentEntry {
   }
   return entry
 }
+function modelPreference(value: unknown): ModelChoice | null | undefined {
+  if (value === undefined || value === null) return value
+  const choice = value as ModelChoice
+  if (!choice || typeof choice !== 'object' || Array.isArray(choice) || Object.keys(choice).length !== 2 || [choice.model, choice.provider].some(token => typeof token !== 'string' || !token || token.length > 512 || /[\s\u0000-\u001f\u007f]/u.test(token) || token.startsWith('--'))) throw new Error('Saved model preference is invalid. Retry refresh or pick a model.')
+  return { model: choice.model, provider: choice.provider }
+}
 export class AgentChannel {
+  private modelPersistence = false
+  private modelLocalChoice = false
+  private requestedModel?: ModelChoice
+  private modelRevision = 0
+  private modelRestore = 0
+  // Dispatched saves can still commit after disposal; later generations must queue behind them.
+  private modelWrites: Promise<void> = Promise.resolve()
+  private modelSaveFailed = false
   private key = ''
   private profile = ''
   private principal = ''
@@ -197,6 +212,96 @@ export class AgentChannel {
       }
     }
   }
+  private async installRoot(client: AgentClient) {
+    this.state.root = client
+    this.state.modelReady = false
+    const generation = this.generation
+    const owns = () => this.current(generation) && this.state.root === client
+    let previousModel: { ready: boolean; model: string; provider: string; error: string } | undefined
+    client.onModelRequested = choice => {
+      if (!owns()) return
+      previousModel = { ready: this.state.modelReady, model: client.state.model, provider: client.state.provider, error: this.state.modelError }
+      this.requestedModel = { ...choice }
+      this.modelRevision++; this.modelRestore++
+      this.state.modelRestoring = false
+      this.state.modelReady = false
+      this.state.modelError = 'Model change not confirmed. Retry or pick an available model.'
+    }
+    client.onModelCancelled = () => {
+      if (!owns()) return
+      try { this.assertClient(client) } catch { return }
+      this.modelRevision++; this.modelRestore++
+      this.requestedModel = undefined
+      this.state.modelRestoring = false
+      this.state.modelReady = Boolean(previousModel?.ready && previousModel.model === client.state.model && previousModel.provider === client.state.provider)
+      this.state.modelError = this.state.modelReady ? previousModel!.error : 'Pick a model before sending.'
+      if (this.state.modelReady && this.state.modelPreference?.model === client.state.model && this.state.modelPreference.provider === client.state.provider) void this.saveModelPreference(this.state.modelPreference)
+    }
+    client.onModelApplied = choice => {
+      if (!owns()) return
+      try { this.assertClient(client); modelPreference(choice) } catch { return }
+      this.modelRevision++
+      this.state.modelReady = true
+      this.modelLocalChoice = true
+      this.requestedModel = undefined
+      this.state.modelPreference = { ...choice }
+      this.state.modelError = ''
+      void this.saveModelPreference(choice)
+    }
+    await this.restoreModelPreference()
+  }
+  private saveModelPreference(choice: ModelChoice) {
+    const generation = this.generation, revision = this.modelRevision, scope = this.key, path = this.path()
+    const current = () => this.current(generation) && revision === this.modelRevision
+    const operation = this.modelWrites.then(async () => {
+      if (!current()) return
+      if (!this.modelPersistence) {
+        this.modelSaveFailed = true
+        this.state.modelError = 'Model preference not saved. Update the Agora bridge to remember it next launch.'
+        return
+      }
+      this.state.modelSaving = true
+      try {
+        const result = await this.api.request<{ scope: string; principal: string; profile: string; modelPreference?: ModelChoice | null }>(path, { method: 'POST', body: JSON.stringify({ scope, action: 'model', ...choice }) })
+        if (!current()) return
+        const saved = modelPreference(result.modelPreference)
+        if (result.scope !== scope || result.principal !== this.principal || result.profile !== this.profile || saved?.model !== choice.model || saved.provider !== choice.provider) throw new Error('Invalid model preference acknowledgement.')
+        this.modelSaveFailed = false
+        this.state.modelError = ''
+      } catch {
+        if (current()) { this.modelSaveFailed = true; this.state.modelError = 'Model preference not saved. Retry to remember it next launch.' }
+      } finally { if (this.current(generation)) this.state.modelSaving = false }
+    })
+    this.modelWrites = operation
+    return operation
+  }
+  async retryModelPreference() {
+    if (this.state.modelReady && this.modelSaveFailed && this.state.modelPreference) return this.saveModelPreference(this.state.modelPreference)
+    return this.restoreModelPreference()
+  }
+  private async restoreModelPreference() {
+    const client = this.state.root
+    if (!client || this.state.modelRestoring || client.state.settingsPending) return
+    const generation = this.generation, restore = ++this.modelRestore
+    const owns = () => this.current(generation) && this.state.root === client
+    const choice = this.requestedModel || this.state.modelPreference
+    if (!choice) { this.state.modelReady = true; return }
+    this.state.modelReady = false; this.state.modelRestoring = true; this.state.modelError = ''
+    try {
+      this.assertClient(client)
+      await client.refreshSettings()
+      if (!owns() || restore !== this.modelRestore) return
+      this.assertClient(client)
+      if (client.state.settingsError) throw new Error('Model choices unavailable. Retry or pick an available model.')
+      const provider = client.state.modelProviders.find(provider => provider.slug === choice.provider)
+      if (!provider?.models.includes(choice.model) || provider.authenticated === false || provider.unavailable_models?.includes(choice.model)) throw new Error('Saved model unavailable. Retry or pick an available model.')
+      await client.chooseModel(choice)
+      if (!owns()) return
+      if (!this.state.modelReady) this.state.modelError = client.state.modelConfirmation ? 'Confirm the saved model below, or pick another model.' : 'Saved model not applied. Retry or pick an available model.'
+    } catch (error) {
+      if (owns() && restore === this.modelRestore) this.state.modelError = error instanceof Error ? error.message : 'Saved model unavailable. Retry or pick another model.'
+    } finally { if (owns() && restore === this.modelRestore) this.state.modelRestoring = false }
+  }
   private async create() {
     const client = this.make()
     const generation = this.generation
@@ -238,7 +343,7 @@ export class AgentChannel {
     try {
       const root = await this.create()
       if (!this.current(generation)) { root.dispose(); return }
-      this.state.root = root
+      await this.installRoot(root)
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent connection unavailable.' }
   }
   hide() { this.state.enabled = false; this.close() }
@@ -272,13 +377,17 @@ export class AgentChannel {
   }
   async refresh(more = false) {
     if (!this.key || this.state.loading) return
-    const generation = this.generation, read = ++this.read
+    const generation = this.generation, read = ++this.read, modelRevision = this.modelRevision
     this.state.loading = true
     try {
       const before = more ? this.state.entries[0]?.order || 0 : 0
       const result = await this.api.request<Metadata>(`${this.path()}&before=${before}`)
       if (!this.current(generation) || read !== this.read) return
       const entries = this.metadataEntries(result)
+      this.modelPersistence = result.modelPreference !== undefined
+      if (!this.modelLocalChoice && modelRevision === this.modelRevision) {
+        this.state.modelPreference = modelPreference(result.modelPreference)
+      }
       if (entries.some((entry, index) => (index > 0 && entry.order <= entries[index - 1]!.order) || (before > 0 && entry.order >= before)) || new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('Agent metadata order is invalid.')
       const merged = entries.map(entry => this.mergeEntry(entry))
       // A refresh of page one must not drop already loaded pages or locally acknowledged roots.
@@ -292,7 +401,7 @@ export class AgentChannel {
   }
   async launch() {
     const root = this.state.root
-    if (!root || this.state.busy || this.state.recovery || !this.state.loaded || (!root.state.draft.trim() && !root.state.images.length) || root.state.settingsPending || root.state.modelConfirmation || root.state.connection !== 'ready') return
+    if (!root || !this.state.modelReady || this.state.modelRestoring || this.state.busy || this.state.recovery || !this.state.loaded || (!root.state.draft.trim() && !root.state.images.length) || root.state.settingsPending || root.state.modelConfirmation || root.state.connection !== 'ready') return
     if (slashCommand(root.state.draft.trim())) { this.state.error = 'Run slash commands in a chat or thread. Your root draft is retained.'; return }
     const generation = this.generation, draft = root.state.draft, images = root.state.images
     this.state.busy = true; this.state.error = ''
@@ -302,6 +411,7 @@ export class AgentChannel {
       const verified = await this.api.request<{ scope: string; principal: string; profile: string }>(this.path())
       if (!this.current(generation)) return
       if (verified.scope !== this.key || verified.principal !== this.principal || verified.profile !== this.profile) throw new Error('Authenticated Hermes scope changed. Reopen Agent view before sending.')
+      if (!this.state.modelReady || this.state.modelRestoring || root.state.settingsPending || root.state.modelConfirmation) return
       started = true
       if (!root.state.runtime) {
         await root.newChat()
@@ -320,7 +430,8 @@ export class AgentChannel {
       this.state.root = undefined
       const next = await this.create()
       if (!this.current(generation)) { next.dispose(); return }
-      this.state.root = next
+      await this.installRoot(next)
+      if (!this.current(generation)) return
       this.onChange()
     } catch (error) {
       if (!this.current(generation)) return
@@ -372,7 +483,7 @@ export class AgentChannel {
       this.state.recovery = undefined; this.state.recoveryKind = ''; this.recoveryDraft = undefined; this.state.error = ''; this.state.root = undefined
       const next = await this.create()
       if (!this.current(generation)) { next.dispose(); return }
-      this.state.root = next
+      await this.installRoot(next)
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent membership is unavailable.' }
     finally { if (this.current(generation)) this.state.busy = false }
   }
@@ -385,7 +496,9 @@ export class AgentChannel {
       const next = await this.create()
       if (!this.current(generation)) { next.dispose(); return }
       next.state.draft = saved.draft; next.state.images = [...saved.images]
-      this.state.root = next; this.state.recovery = undefined; this.state.recoveryKind = ''; this.recoveryDraft = undefined; this.state.error = ''
+      await this.installRoot(next)
+      if (!this.current(generation)) return
+      this.state.recovery = undefined; this.state.recoveryKind = ''; this.recoveryDraft = undefined; this.state.error = ''
       client.dispose()
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'The draft could not be reopened.' }
     finally { if (this.current(generation)) this.state.busy = false }
@@ -531,7 +644,8 @@ export class AgentChannel {
     }
   }
   dispose() {
-    this.generation++; this.read++; this.opening++
+    this.generation++; this.read++; this.opening++; this.modelRevision++; this.modelRestore++
+    this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.modelPersistence = false
     this.enabling = undefined; this.recoveryDraft = undefined
     const clients = new Set([...this.state.threads.values(), this.state.root, this.state.recovery])
     clients.forEach(client => client?.dispose())

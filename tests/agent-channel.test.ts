@@ -249,14 +249,15 @@ it('persists rows observed during a followed completion before its cache refresh
   expect(state.entries[0]).toMatchObject({ readThrough: 20, unread: false })
 })
 afterEach(() => { channels.splice(0).forEach(channel => channel.dispose()) })
-function fixture() {
+function fixture(configure?: (client: ChatClient) => void) {
   const state = agentChannelState()
   const api = new HermesApi()
   const clients: ChatClient[] = []
   vi.spyOn(api, 'request').mockImplementation(async (_path, options) => options?.method === 'POST' ? { scope, principal: 'alice', profile: 'work', entry: { id: JSON.parse(String(options.body)).id, order: Number(JSON.parse(String(options.body)).id.split('-').at(-1)), created: 1 } } : { scope, principal: 'alice', profile: 'work', entries: [], hasMore: false })
   const make = () => {
     const child = initialState(); child.connection = 'ready'; child.profile = 'work'; child.launchProfile = 'work'; child.principal = 'alice'; child.endpoint = 'https://hermes.test'
-    const client = { state: child, start: vi.fn(async () => {}), open: vi.fn(async () => {}), dispose: vi.fn(), newChat: vi.fn(async () => { child.selected = `stored-${clients.length}`; child.runtime = `runtime-${clients.length}` }), send: vi.fn(async () => { child.submission = 'accepted'; child.draft = ''; child.running = true }), onReply: () => {}, quarantineUncertain: vi.fn(() => { child.uncertain = true }), acknowledgeUncertain: vi.fn(() => { child.uncertain = false }) } as unknown as ChatClient
+    const client = { state: child, refreshSettings: vi.fn(async () => { child.settingsError = ''; child.modelProviders = [{ slug: 'configured', name: 'Configured', models: ['first', 'second'] }] }), chooseModel: vi.fn(async (choice: { model: string; provider: string }) => { client.onModelRequested(choice); child.model = choice.model; child.provider = choice.provider; client.onModelApplied(choice) }), onModelRequested: () => {}, onModelApplied: () => {}, start: vi.fn(async () => {}), open: vi.fn(async () => {}), dispose: vi.fn(), newChat: vi.fn(async () => { child.selected = `stored-${clients.length}`; child.runtime = `runtime-${clients.length}` }), send: vi.fn(async () => { child.submission = 'accepted'; child.draft = ''; child.running = true }), onReply: () => {}, quarantineUncertain: vi.fn(() => { child.uncertain = true }), acknowledgeUncertain: vi.fn(() => { child.uncertain = false }) } as unknown as ChatClient
+    configure?.(client)
     clients.push(client); return client
   }
   const channel = new AgentChannel(state, api, make)
@@ -264,6 +265,193 @@ function fixture() {
   channel.scope('https://hermes.test', 'alice', 'work')
   return { state, api, clients, channel }
 }
+it('restores a saved model before launch and on the next root without changing opened threads', async () => {
+  const { state, channel, api, clients } = fixture()
+  const choice = { model: 'second', provider: 'configured' }
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : undefined
+    if (body?.action === 'model') return { scope, principal: 'alice', profile: 'work', modelPreference: choice }
+    if (body?.id) return { scope, principal: 'alice', profile: 'work', entry: { id: body.id, order: 1, created: 1 } }
+    return snapshot([], { modelPreference: choice })
+  })
+  await channel.enable()
+  expect(clients[0]!.chooseModel).toHaveBeenCalledExactlyOnceWith(choice)
+  expect(state.modelReady).toBe(true)
+  state.root!.state.draft = 'Ask'
+  await channel.launch()
+  expect(clients[1]!.chooseModel).toHaveBeenCalledExactlyOnceWith(choice)
+  state.entries.push({ id: 'existing', order: 2, created: 1 })
+  await channel.open('existing')
+  expect(clients[2]!.chooseModel).not.toHaveBeenCalled()
+})
+it('blocks unavailable saved models but allows an explicit available choice without silently clearing the preference', async () => {
+  const { state, channel, api } = fixture()
+  const saved = { model: 'missing', provider: 'configured' }
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: saved }))
+  await channel.enable()
+  expect(state.modelReady).toBe(false)
+  expect(state.modelError).toMatch(/unavailable/i)
+  state.root!.state.draft = 'Do not silently send'
+  await channel.launch()
+  expect(state.root!.send).not.toHaveBeenCalled()
+  await state.root!.chooseModel({ model: 'second', provider: 'configured' })
+  expect(state.modelReady).toBe(true)
+  await vi.waitFor(() => expect(state.modelError).toMatch(/not saved/i))
+  expect(state.modelPreference).toEqual({ model: 'second', provider: 'configured' })
+})
+it('keeps an applied unsaved choice authoritative over stale metadata refreshes', async () => {
+  const { state, channel, api } = fixture()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    if (options?.method === 'POST') throw new Error('Storage unavailable')
+    return snapshot([], { modelPreference: null })
+  })
+  await channel.enable()
+  const choice = { model: 'second', provider: 'configured' }
+  await state.root!.chooseModel(choice)
+  await vi.waitFor(() => expect(state.modelError).toMatch(/not saved/))
+  await channel.refresh()
+  expect(state.modelPreference).toEqual(choice)
+  expect(state.modelReady).toBe(true)
+})
+it('does not silently unblock a failed explicit first model choice on retry', async () => {
+  const { state, channel, api } = fixture()
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: null }))
+  await channel.enable()
+  const root = state.root!
+  vi.mocked(root.chooseModel).mockImplementation(async choice => { root.onModelRequested(choice); root.state.settingsError = 'Switch rejected' })
+  await root.chooseModel({ model: 'second', provider: 'configured' })
+  expect(state.modelReady).toBe(false)
+  await channel.retryModelPreference()
+  expect(state.modelReady).toBe(false)
+  expect(root.chooseModel).toHaveBeenCalledTimes(2)
+})
+it.each(['confirmation', 'deferred', 'failed'])('keeps restored %s choices blocked without persisting or auto-confirming', async mode => {
+  const choice = { model: 'second', provider: 'configured' }
+  const { state, channel, api, clients } = fixture(client => {
+    vi.mocked(client.chooseModel).mockImplementation(async value => {
+      client.onModelRequested(value)
+      if (mode === 'confirmation') client.state.modelConfirmation = { ...value, message: 'Confirm expense' }
+      if (mode === 'deferred') client.state.settingsNotice = 'Queued'
+      if (mode === 'failed') client.state.settingsError = 'Network ambiguity'
+    })
+  })
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: choice }))
+  await channel.enable()
+  expect(state.modelReady).toBe(false)
+  expect(state.modelRestoring).toBe(false)
+  expect(state.modelError).toMatch(/confirm|not applied/i)
+  expect(clients[0]!.chooseModel).toHaveBeenCalledExactlyOnceWith(choice)
+  expect(vi.mocked(api.request).mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+})
+it.each(['scope', 'choice'])('fences a delayed restoration inventory after a newer %s', async mode => {
+  const inventory = deferred<void>()
+  const { state, channel, api, clients } = fixture(client => {
+    vi.mocked(client.refreshSettings).mockImplementation(async () => { await inventory.promise; client.state.modelProviders = [{ slug: 'configured', name: 'Configured', models: ['first', 'second'] }] })
+  })
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: { model: 'second', provider: 'configured' } }))
+  const enabling = channel.enable()
+  await vi.waitFor(() => expect(clients[0]?.refreshSettings).toHaveBeenCalled())
+  expect(state.modelReady).toBe(false)
+  if (mode === 'scope') channel.scope('https://hermes.test', 'bob', 'work')
+  else {
+    await clients[0]!.chooseModel({ model: 'first', provider: 'configured' })
+    expect(state.modelRestoring).toBe(false)
+  }
+  inventory.resolve()
+  await enabling
+  expect(clients[0]!.chooseModel).toHaveBeenCalledTimes(mode === 'scope' ? 0 : 1)
+  if (mode === 'scope') expect(state.root).toBeUndefined()
+  else expect(state.modelPreference).toEqual({ model: 'first', provider: 'configured' })
+})
+it('serializes saved choices, ignores stale acknowledgements and drops disposed queued writes', async () => {
+  const { state, channel, api } = fixture()
+  const pending = deferred<unknown>()
+  let posts = 0
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    if (!options?.method) return snapshot([], { modelPreference: null })
+    posts++
+    return pending.promise
+  })
+  await channel.enable()
+  const root = state.root!
+  await root.chooseModel({ model: 'first', provider: 'configured' })
+  await root.chooseModel({ model: 'second', provider: 'configured' })
+  expect(posts).toBe(1)
+  expect(state.modelPreference?.model).toBe('second')
+  channel.dispose()
+  pending.resolve({ scope, principal: 'alice', profile: 'work', modelPreference: { model: 'first', provider: 'configured' } })
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  expect(posts).toBe(1)
+  expect(state.modelPreference).toBeUndefined()
+  expect(state.modelReady).toBe(false)
+})
+it.each([false, true])('cancels a guarded switch without losing prior verified readiness (restoring saved choice: %s)', async restoring => {
+  const choice = { model: 'second', provider: 'configured' }
+  const { state, channel, api } = fixture(client => {
+    client.state.model = 'first'; client.state.provider = 'configured'
+    vi.mocked(client.chooseModel).mockImplementation(async value => {
+      client.onModelRequested(value)
+      client.state.modelConfirmation = { ...value, message: 'Confirm expense' }
+    })
+  })
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: restoring ? choice : null }))
+  await channel.enable()
+  const root = state.root!
+  if (!restoring) await root.chooseModel(choice)
+  expect(state.modelReady).toBe(false)
+  root.state.modelConfirmation = undefined
+  root.onModelCancelled?.()
+  expect(state.modelReady).toBe(!restoring)
+  expect(root.state.model).toBe('first')
+  expect(vi.mocked(api.request).mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
+})
+it('keeps already-dispatched model saves ordered after leaving and returning to the same scope', async () => {
+  const { state, channel, api } = fixture()
+  const releaseFirst = deferred<void>()
+  const posted: string[] = []
+  let durable: { model: string; provider: string } | null = null
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    if (!options?.method) return snapshot([], { modelPreference: durable })
+    const body = JSON.parse(String(options.body))
+    posted.push(body.model)
+    if (body.model === 'first') await releaseFirst.promise
+    durable = { model: body.model, provider: body.provider }
+    return { scope, principal: 'alice', profile: 'work', modelPreference: durable }
+  })
+  await channel.enable()
+  await state.root!.chooseModel({ model: 'first', provider: 'configured' })
+  await vi.waitFor(() => expect(posted).toEqual(['first']))
+  channel.scope('https://hermes.test', 'alice', 'other')
+  channel.scope('https://hermes.test', 'alice', 'work')
+  await channel.enable()
+  await state.root!.chooseModel({ model: 'second', provider: 'configured' })
+  await Promise.resolve(); await Promise.resolve()
+  try { expect(posted).toEqual(['first']) } finally { releaseFirst.resolve() }
+  await vi.waitFor(() => expect(posted).toEqual(['first', 'second']))
+  await vi.waitFor(() => expect(durable).toEqual({ model: 'second', provider: 'configured' }))
+  expect(state.modelPreference).toEqual(durable)
+})
+it('does not restore from stale inventory after a failed settings refresh', async () => {
+  const { state, channel, api, clients } = fixture(client => {
+    client.state.modelProviders = [{ slug: 'configured', name: 'Configured', models: ['second'] }]
+    vi.mocked(client.refreshSettings).mockImplementation(async () => { client.state.settingsError = 'Inventory unavailable' })
+  })
+  vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: { model: 'second', provider: 'configured' } }))
+  await channel.enable()
+  expect(state.modelReady).toBe(false)
+  expect(clients[0]!.chooseModel).not.toHaveBeenCalled()
+  expect(state.modelError).toMatch(/unavailable/i)
+})
+it('keeps older bridges usable without sending unsupported preference mutations', async () => {
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  expect(state.modelReady).toBe(true)
+  await state.root!.chooseModel({ model: 'second', provider: 'configured' })
+  await Promise.resolve()
+  expect(state.modelReady).toBe(true)
+  expect(state.modelError).toMatch(/not saved/i)
+  expect(vi.mocked(api.request).mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+})
 it('marks a fresh background answer unread and pins its first durable reply key', async () => {
   const { state, channel, api, clients } = fixture()
   await channel.enable()

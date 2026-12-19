@@ -96,6 +96,9 @@ export class ChatClient {
   private settingsMutation = false
   private settingsRevision = 0
   onReply: (session: SessionRow) => void = () => {}
+  onModelRequested: (choice: ModelChoice) => void = () => {}
+  onModelApplied: (choice: ModelChoice) => void = () => {}
+  onModelCancelled: () => void = () => {}
   private settingsReadGeneration = 0
   private selectionGeneration = 0
   private connectionGeneration = 0
@@ -478,11 +481,19 @@ export class ChatClient {
     return false
   }
 
+  cancelModelChange() {
+    if (!this.state.modelConfirmation || this.state.settingsPending) return
+    this.state.modelConfirmation = undefined
+    this.onModelCancelled()
+  }
+
   async chooseModel(choice: ModelChoice, confirmed = false) {
     if (!this.scopeUsable()) return
     const provider = this.state.modelProviders.find(provider => provider.slug === choice.provider)
     if (!provider?.models.includes(choice.model) || provider.authenticated === false || provider.unavailable_models?.includes(choice.model)) return
     if (confirmed && (!this.state.modelConfirmation || this.state.modelConfirmation.model !== choice.model || this.state.modelConfirmation.provider !== choice.provider)) return
+    if (this.state.settingsPending || this.settingsMutation) return
+    this.onModelRequested({ ...choice })
     const generation = await this.ensureSettingsSession()
     if (!this.settingsSelectionCurrent(generation)) return
     this.state.settingsPending = true
@@ -503,6 +514,7 @@ export class ChatClient {
       if (result.info) this.applyModelInfo(result.info)
       else if (!result.deferred) { this.state.model = choice.model; this.state.provider = choice.provider; this.state.reasoningWire = '' }
       this.state.settingsNotice = [result.warning, result.deferred ? 'Model change queued for the next turn.' : ''].filter(Boolean).join(' ')
+      if (!result.deferred) this.onModelApplied({ model: this.state.model, provider: this.state.provider })
     } catch (error) {
       if (generation === this.selectionGeneration && !this.stopped) this.state.settingsError = error instanceof ConnectionLost
         ? 'The model change may have reached Hermes. Reconnect to check its current setting.' : errorMessage(error)

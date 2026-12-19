@@ -39,6 +39,31 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('shows the owning thread model in the mobile header without a thread model picker', async () => {
+    window.history.replaceState(null, '', '/?view=agent')
+    vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)' })))
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    const ownerState = reactive(initialState())
+    Object.assign(ownerState, { selected: 'thread', model: 'thread-model', provider: 'thread-provider', profile: 'work', connection: 'ready', messages: [{ key: 'ask', role: 'user', text: 'Fictional ask' }] })
+    const owner = new ChatClient(ownerState)
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true; this.state.selected = 'thread'; this.state.threads.set('thread', owner)
+    })
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'; client.state.launchProfile = 'work'; client.state.model = 'classic-model'
+    const unmount = cleanup
+    cleanup = () => { unmount(); owner.dispose(); window.history.replaceState(null, '', '/') }
+    await nextTick(); await nextTick()
+    const header = host.querySelector('.conversation-heading')!
+    expect(header.querySelector('h1')?.textContent).toBe('Thread')
+    expect(header.querySelector('.thread-model')?.textContent).toBe('thread-model')
+    expect(header.textContent).not.toContain('classic-model')
+    expect(host.querySelector('.agent-thread select[aria-label="Model"]')).toBeNull()
+    ownerState.model = 'changed-thread-model'; await nextTick()
+    expect(header.querySelector('.thread-model')?.textContent).toBe('changed-thread-model')
+    ownerState.selected = 'different'; await nextTick()
+    expect(header.querySelector('.thread-model')).toBeNull()
+  })
   it('keeps thread replies inline and settings-free while retaining named messages and classic settings', async () => {
     const state = reactive(initialState())
     Object.assign(state, { connection: 'ready', authRequired: true, identity: 'Victor', selected: 'thread', profile: 'work', messages: [{ key: 'ask', role: 'user', text: 'A focused question' }, { key: 'reply', role: 'assistant', text: 'A focused answer' }] })
@@ -1117,7 +1142,10 @@ describe('chat interface', () => {
     expect(model).toHaveBeenCalledTimes(1)
     host.querySelector<HTMLButtonElement>('.settings-confirmation button')!.click()
     expect(model).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'second', provider: 'configured' }), true)
-    client.state.modelConfirmation = undefined
+    const cancelled = vi.fn(); client.onModelCancelled = cancelled
+    host.querySelector<HTMLButtonElement>('.settings-confirmation button:last-child')!.click()
+    expect(client.state.modelConfirmation).toBeUndefined()
+    expect(cancelled).toHaveBeenCalledOnce()
     client.state.running = true
     await nextTick()
     expect(modelSelect.disabled).toBe(true)

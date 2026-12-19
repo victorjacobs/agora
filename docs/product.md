@@ -137,6 +137,16 @@ Hermes titles are cached, never rewritten to classify chats. For later/save stay
 out of scope. Older bridges retain the bounded preview/session-local fallback.
 See [contracts, lifecycle and evidence](experimental-agent-view.md).
 
+Agent remembers the explicitly applied model/provider choice for new asks in its
+durable signed-in endpoint/principal/profile scope, across launches and devices.
+It applies that choice through Hermes's existing session settings, not global
+configuration. Restoring a choice never silently confirms a guarded model switch
+or submits a prompt. An unavailable or unconfirmed saved model must not silently
+send using the default; choose another model or resolve the confirmation first.
+Existing threads keep their own Hermes model. A compact, read-only model label
+appears beneath the thread title on desktop and mobile, without adding model
+selectors to the thread composer. Unknown models are omitted, not guessed.
+
 ## Deferred
 
 Multiple-server/profile management, global model/provider settings, prompt editing or

@@ -54,6 +54,8 @@ rows.get('linux').messages = rows.get('linux').messages.map((row, index) => {
 rows.get('dinner').messages.push(...Array.from({ length: 60 }, (_, index) => ({ id: index + 3, role: index % 2 ? 'assistant' : 'user', content: index % 2 ? `Dinner reply ${index + 1}.` : `Later dinner followup ${index + 1}.` })))
 let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
+let modelPreferenceEnabled = false, modelPreference = null
+const sessionModels = new Map()
 const owners = new Map()
 const syntheticSubagents = new Map()
 const pending = new Map()
@@ -87,6 +89,16 @@ try {
       else if (path === '/api/agora/agent') {
         assert.equal(url.searchParams.get('profile'), 'work')
         if (request.method() === 'POST') {
+          const body = request.postDataJSON()
+          if (body.action === 'model') {
+            assert.equal(modelPreferenceEnabled, true)
+            assert.deepEqual(Object.keys(body).sort(), ['action', 'model', 'provider', 'scope'])
+            assert.equal(body.scope, scope)
+            assert.equal(body.provider, 'fixture')
+            assert.ok(['gpt-6.1', 'fixture-review'].includes(body.model))
+            modelPreference = { model: body.model, provider: body.provider }
+            return route.fulfill({ json: { scope, principal, profile: 'work', modelPreference } })
+          }
           const { id, scope: expectedScope } = request.postDataJSON()
           assert.equal(expectedScope, scope)
           assert.ok(rows.has(id) && rows.get(id).messages.length, 'Only real stored chats can receive membership')
@@ -100,6 +112,7 @@ try {
           const available = references.filter(row => ids.length ? ids.includes(row.id) : !before || row.order < before)
           const entries = available.slice(-40)
           result = { scope, principal, profile: 'work', entries, hasMore: !ids.length && available.length > entries.length }
+          if (modelPreferenceEnabled) result.modelPreference = modelPreference
         }
       } else if (path === '/api/sessions') result = { sessions: [...rows].filter(([, row]) => row.messages.length).map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: id === 'main', last_active: now / 1000 })), total: rows.size, offset: Number(url.searchParams.get('offset')), limit: 20 }
       else if (/^\/api\/sessions\/[^/]+$/.test(path)) { const id = path.split('/')[3]; if (!rows.has(id)) return route.fulfill({ status: 404, json: {} }); result = { id, profile: 'work', title: rows.get(id).title, pinned: id === 'main' } }
@@ -127,7 +140,7 @@ try {
           const id = call.method === 'session.create' ? `ask-${++serial}` : call.params.session_id
           if (!rows.has(id)) rows.set(id, { title: 'New chat', messages: [], running: false })
           owners.set(id, ws)
-          result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, ...(rows.get(id).running ? { inflight: { user: rows.get(id).messages.findLast(message => message.role === 'user')?.content || '', assistant: '' } } : {}), open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
+          result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: sessionModels.get(id) || 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, ...(rows.get(id).running ? { inflight: { user: rows.get(id).messages.findLast(message => message.role === 'user')?.content || '', assistant: '' } } : {}), open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
         } else if (call.method === 'prompt.submit') {
           const id = call.params.session_id.replace('runtime-', ''), row = rows.get(id)
           assert.equal(call.params.profile, 'work'); assert.ok(row)
@@ -146,9 +159,19 @@ try {
         }
         else if (call.method === 'subagent.list') result = { subagents: syntheticSubagents.get(call.params.session_id.replace('runtime-', '')) || [] }
         else if (call.method === 'process.list') result = { processes: [] }
-        else if (call.method === 'model.options') result = { model: 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1'] }] }
+        else if (call.method === 'model.options') result = { model: sessionModels.get(call.params.session_id?.replace('runtime-', '')) || 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1', 'fixture-review', 'fixture-guarded'] }] }
         else if (call.method === 'config.get') result = { value: 'high' }
-        else if (call.method === 'config.set') result = { value: call.params.value }
+        else if (call.method === 'config.set') {
+          if (call.params.key === 'model') {
+            const id = call.params.session_id.replace('runtime-', '')
+            assert.ok(rows.has(id)); assert.equal(call.params.scope, 'session'); assert.equal(call.params.profile, 'work')
+            assert.equal(call.params.confirm_expensive_model, false, 'Fixture model restoration must not auto-confirm a guarded switch')
+            assert.match(call.params.value, /^(gpt-6\.1|fixture-review|fixture-guarded) --provider fixture --session$/)
+            const model = call.params.value.split(' ')[0]
+            if (model === 'fixture-guarded') result = { confirm_required: true, confirm_message: 'Fictional guarded-model confirmation.' }
+            else { sessionModels.set(id, model); result = { info: { model, provider: 'fixture' } } }
+          } else result = { value: call.params.value }
+        }
         else if (call.method !== 'client.capabilities') { errors.push(`Unexpected fixture RPC ${call.method}`); return }
         ws.send(JSON.stringify({ jsonrpc: '2.0', id: call.id, result }))
       })
@@ -748,6 +771,71 @@ try {
   assert.ok(Math.abs(anchorAfter.y - anchorBefore.y) <= 2, `Older asks moved the current card by ${anchorAfter.y - anchorBefore.y}px`)
   await capture(feedPage, 'mobile-agent-older-anchored')
   await scrolling.close()
+  modelPreferenceEnabled = true
+  const modelContext = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+  await fixture(modelContext)
+  const modelPage = await modelContext.newPage(); modelPage.on('pageerror', error => errors.push(error.message))
+  await modelPage.goto(`${origin}/?view=agent`)
+  await modelPage.waitForFunction(() => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select && !select.disabled })
+  const savedChoice = JSON.stringify(['fixture', 'fixture-review'])
+  const saved = modelPage.waitForResponse(response => response.url().includes('/api/agora/agent') && response.request().method() === 'POST' && response.request().postDataJSON().action === 'model')
+  await modelPage.locator('.agent-channel select[aria-label="Model"]').selectOption(savedChoice)
+  assert.equal((await saved).ok(), true)
+  assert.deepEqual(await modelPage.evaluate(async () => (await (await fetch('/api/agora/agent?profile=work')).json()).modelPreference), { model: 'fixture-review', provider: 'fixture' })
+  await modelContext.close()
+  const relaunched = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+  await fixture(relaunched)
+  const relaunchedPage = await relaunched.newPage(); relaunchedPage.on('pageerror', error => errors.push(error.message))
+  const submissionsBeforeRestore = calls.filter(call => call.method === 'prompt.submit').length
+  await relaunchedPage.goto(`${origin}/?view=agent`)
+  await relaunchedPage.waitForFunction(choice => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select?.value === choice && !select.disabled }, savedChoice)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, submissionsBeforeRestore, 'Relaunch restores settings without submitting a prompt')
+  await relaunchedPage.locator('#agent-root').fill('Review the fictional rollout with the remembered model.')
+  await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').selectOption(JSON.stringify(['fixture', 'fixture-guarded']))
+  await relaunchedPage.getByText('Fictional guarded-model confirmation.', { exact: true }).waitFor()
+  assert.equal(await relaunchedPage.locator('.agent-channel .send').isDisabled(), true)
+  await relaunchedPage.locator('.agent-channel').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await relaunchedPage.waitForFunction(() => !document.querySelector('.agent-channel .send').disabled)
+  assert.equal(await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').inputValue(), savedChoice, 'Cancelling a manual guarded switch keeps the previously applied model usable')
+  await relaunchedPage.locator('.agent-channel .send').click()
+  await relaunchedPage.locator('.agent-question').filter({ hasText: 'Review the fictional rollout with the remembered model.' }).waitFor()
+  const modelThread = references.at(-1).id
+  assert.equal(sessionModels.get(modelThread), 'fixture-review', 'New asks use the restored session model')
+  await relaunchedPage.waitForFunction(choice => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select?.value === choice && !select.disabled }, savedChoice)
+  await relaunchedPage.goto(`${origin}/?view=agent&thread=linux`)
+  await relaunchedPage.locator('.agent-thread-header .thread-model').filter({ hasText: 'gpt-6.1' }).waitFor()
+  assert.equal(sessionModels.has('linux'), false, 'Restoring the Agent preference does not overwrite existing threads')
+  assert.ok((await relaunchedPage.locator('.agent-thread-header').boundingBox()).height <= 56, 'Thread model metadata stays compact beneath its title')
+  await capture(relaunchedPage, 'desktop-thread-own-model')
+  await relaunchedPage.goto(`${origin}/?view=agent&thread=${modelThread}`)
+  await relaunchedPage.locator('.agent-thread-header .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
+  await capture(relaunchedPage, 'desktop-thread-remembered-model')
+  await relaunchedPage.setViewportSize({ width: 390, height: 844 })
+  await relaunchedPage.locator('.conversation-heading .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
+  const modelHeader = await relaunchedPage.locator('.conversation-header').evaluate(header => {
+    const model = header.querySelector('.thread-model').getBoundingClientRect(), action = [...header.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open chat').getBoundingClientRect()
+    return { modelRight: model.right, actionLeft: action.left, height: header.getBoundingClientRect().height }
+  })
+  assert.ok(modelHeader.modelRight <= modelHeader.actionLeft, 'Mobile model label does not overlap Open chat')
+  assert.equal(await relaunchedPage.locator('.agent-thread select[aria-label="Model"]').count(), 0, 'Thread label does not add another model picker')
+  await capture(relaunchedPage, 'mobile-thread-remembered-model')
+  await relaunchedPage.reload()
+  await relaunchedPage.locator('.conversation-heading .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
+  await relaunched.close()
+  modelPreference = { model: 'retired-fixture-model', provider: 'fixture' }
+  const unavailable = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  await fixture(unavailable)
+  const unavailablePage = await unavailable.newPage(); unavailablePage.on('pageerror', error => errors.push(error.message))
+  await unavailablePage.goto(`${origin}/?view=agent`)
+  await unavailablePage.getByText('Saved model unavailable. Retry or pick an available model.', { exact: true }).waitFor()
+  await unavailablePage.locator('#agent-root').fill('Keep the draft while choosing an available model.')
+  assert.equal(await unavailablePage.locator('.agent-channel .send').isDisabled(), true)
+  const promptsBeforeAlternative = calls.filter(call => call.method === 'prompt.submit').length
+  await unavailablePage.locator('.agent-channel').getByRole('button', { name: 'Use gpt-6.1', exact: true }).click()
+  await unavailablePage.waitForFunction(() => !document.querySelector('.agent-channel .send').disabled)
+  assert.equal(calls.filter(call => call.method === 'prompt.submit').length, promptsBeforeAlternative, 'Choosing the current model explicitly does not submit the draft')
+  assert.equal(await unavailablePage.locator('#agent-root').inputValue(), 'Keep the draft while choosing an available model.')
+  await unavailable.close()
   assert.deepEqual(errors, [])
   const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic deep links/drafts and ordinary Main unchanged; confirmed Agent members stay hidden in ordinary lists; explicit Open chat remains available', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'Chat/Agent navigation preserves running work and membership', 'fresh root defaults to Agent; legacy false preference ignored; removed Experimental checkbox absent', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))

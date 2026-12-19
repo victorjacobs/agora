@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ChatSurface from './ChatSurface.vue'
+import ThreadModel from './ThreadModel.vue'
 import { agentReplyCount } from './hermes/agent-channel'
 import type { AgentChannel, AgentChannelState, AgentEntry } from './hermes/agent-channel'
 import type { SessionRow } from './hermes/types'
@@ -129,10 +130,11 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
           </template>
         </div>
       </div>
-      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
+      <div v-if="state.modelError" class="banner warning" role="alert"><span>{{ state.modelError }}</span><button :disabled="state.modelRestoring || state.modelSaving || state.root?.state.settingsPending || Boolean(state.root?.state.modelConfirmation)" @click="channel.retryModelPreference()">Retry</button><button v-if="!state.modelReady && !state.modelRestoring && state.root?.state.model && state.root.state.provider && !state.root.state.modelConfirmation" :disabled="state.root.state.connection !== 'ready' || state.root.state.settingsPending || state.root.state.settingsLoading" @click="state.root.chooseModel({ model: state.root.state.model, provider: state.root.state.provider })">Use {{ state.root.state.model }}</button></div>
+      <ChatSurface v-if="state.root" :state="state.root.state" :chat="state.root" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="state.busy || Boolean(state.recovery) || !state.loaded || !state.modelReady || state.modelRestoring" :lock-draft="state.busy || Boolean(state.recovery)" :slash-commands="false" composer-only input-id="agent-root" placeholder="Message Agent…" input-label="Message Agent" :submit="() => channel.launch()" @focus="emit('focus')" @blur="emit('blur')" />
     </section>
     <section v-if="state.selected" class="agent-thread" aria-label="Agent thread">
-      <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><h2>Thread</h2><button :disabled="!selected || selected.state.connection !== 'ready'" class="text-button" @click="selected && emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
+      <header v-if="!mobile" class="agent-thread-header"><button class="text-button" aria-label="Close thread" @click="channel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>{{ mobile ? 'Agent' : 'Close' }}</button><div class="agent-thread-heading"><h2>Thread</h2><ThreadModel :model="selected?.state.selected === state.selected ? selected.state.model : undefined" :provider="selected?.state.provider" /></div><button :disabled="!selected || selected.state.connection !== 'ready'" class="text-button" @click="selected && emit('classic', { id: selected.state.selected, profile: selected.state.profile })">Open chat</button></header>
       <p v-if="threadLoading" class="muted agent-thread-loading" role="status">Opening thread…</p>
       <template v-else-if="selected">
         <div v-if="selected.state.error" class="banner warning" role="alert">{{ selected.state.error }}<button v-if="selected.state.connection === 'failed'" @click="selected.connect()">Reconnect</button></div>

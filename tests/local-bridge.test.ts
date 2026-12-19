@@ -213,6 +213,27 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it('stores bounded model preferences separately from logins and isolates principal and profile', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (target = path) => (await test.request(target, { headers: { Cookie: cookie } })).json()
+    const initial = await get()
+    expect(initial.modelPreference).toBeNull()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope: initial.scope, action: 'model', ...body }) })
+    const choice = { model: 'org/model:latest', provider: 'configured' }
+    expect((await post(choice)).status).toBe(200)
+    expect((await get()).modelPreference).toEqual(choice)
+    expect((await get('/api/agora/agent?profile=other')).modelPreference).toBeNull()
+    for (const model of ['', '--flag', 'two tokens', 'x\u0000y', 'x'.repeat(513)]) expect((await post({ ...choice, model })).status).toBe(400)
+    expect((await post({ ...choice, extra: true })).status).toBe(400)
+    expect((await post({ ...choice, scope: 'wrong' })).status).toBe(409)
+    test.principal('bob')
+    expect((await get()).modelPreference).toBeNull()
+    expect((await post(choice)).status).toBe(409)
+    test.principal('alice')
+    expect((await get()).modelPreference).toEqual(choice)
+  })
   it.each(['profile', 'session', 'offset', 'empty', 'hidden'] as const)('never substitutes the tail for an unproven oldest root (%s)', async mode => {
     const test = await fixture(undefined, { agentDb: sessionDatabase() })
     const { cookie } = await test.login()

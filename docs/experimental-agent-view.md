@@ -85,6 +85,19 @@ lookup must confirm the exact stored ID/profile before membership is written.
 `session.create` alone only reserves an ID in the inspected Hermes baseline; it
 is not proof of durable history.
 
+Agent's model/provider preference is stored separately in the same application
+database, under that verified owner/profile. Page reads advertise
+`modelPreference: null | {model, provider}`; `POST /api/agora/agent?profile=...`
+with `{scope, action: "model", model, provider}` saves and returns that preference.
+This writes only Agora metadata, not Hermes global configuration. The client
+records explicitly applied session choices, restores them for new root composers
+through existing Hermes model controls, and leaves each existing thread's actual
+session settings untouched. Guarded switches still require explicit confirmation;
+failed/unavailable restoration blocks sending under a silent default. A failed
+metadata save remains visible and retryable without disabling the already applied
+model. Older bridges that omit the field receive no unsupported preference POST;
+the UI warns that a new selection cannot be remembered next launch.
+
 Unlike `sessions.sqlite`, **back up `application.sqlite`**. Stop Agora, copy this
 file to the private backup destination, then restart; stopping the UI bridge
 does not cancel Hermes runs. Alternatively use SQLite's consistent online backup
@@ -93,7 +106,7 @@ before starting Agora. Do not copy a live SQLite file with an ordinary file copy
 Do not include the plaintext credential cache `sessions.sqlite` in the same
 ordinary backup rule. There is deliberately no expiry, logout cascade or
 navigation cleanup for application references. Removing the application database deliberately
-loses Agent placement/order, cached summaries and read watermarks; Hermes history remains intact. Do not delete it
+loses Agent placement/order, model preference, cached summaries and read watermarks; Hermes history remains intact. Do not delete it
 as routine auth-cache cleanup.
 
 The NixOS module sets `AGORA_APP_DB=/var/lib/agora/application.sqlite` and retains

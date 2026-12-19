@@ -112,7 +112,10 @@ sign-in. Agora provides the chat interface.
   its stable scope is verified, ignoring the old local opt-in preference; there is
   no Settings checkbox or disabling toggle. Confirmed Agent members stay separate
   from ordinary chat lists; explicit chat links and **Open chat** retain classic
-  access. Requires the Node bridge and a verified stable login; missing stable
+  access. The Agent model choice is remembered for new asks across app launches
+  in the same signed-in endpoint/profile scope. Existing threads retain their
+  own Hermes chat settings; their current model appears beneath **Thread**.
+  Requires the Node bridge and a verified stable login; missing stable
   scope falls back to classic chat. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
   Mobile uses one full-height left sidebar, opened by the top-left menu in every
@@ -183,7 +186,7 @@ Hermes's grants remain valid. Desktop packaging is not implemented yet.
 | `AGORA_PUBLIC_ORIGIN` | Optional canonical HTTPS origin, e.g. `https://agora.example.com`. Enables hosted bridge login; requires the Hermes callback allowlist change. Omit for laptop mode. |
 | `AGORA_PUSH_VAPID_FILE` | Runtime path to private stable VAPID JSON (`publicKey`, `privateKey`, `subject`). Unset disables background Web Push. See [setup](docs/push.md). |
 | `AGORA_PORT` | Port for `agora-start`; defaults to `5173`. |
-| `AGORA_APP_DB` | Durable Agent references, cached first user messages, thread titles/timestamps/counts and read watermarks—not full transcripts or replies. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Protect its message text and back it up separately; do not treat it as an auth cache. |
+| `AGORA_APP_DB` | Durable Agent references, model/provider preference, cached first user messages, thread titles/timestamps/counts and read watermarks—not full transcripts or replies. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Protect its message text and back it up separately; do not treat it as an auth cache. |
 | `AGORA_SESSION_DB` | SQLite login-session cache path for the Node bridge (including Vite development). Defaults to `$XDG_STATE_HOME/agora/sessions.sqlite`, or `~/.local/state/agora/sessions.sqlite` if unset. Set `:memory:` to disable disk persistence. |
 | `AGORA_SESSION_IDLE_SECONDS` | Positive integer rolling idle limit; defaults to `2592000` (30 days). Authenticated HTTP activity renews the limit and cookie lifetime. |
 | `HERMES_TARGET` | Development proxy target when `HERMES_ENDPOINT` is omitted; defaults to `http://127.0.0.1:8080`. |

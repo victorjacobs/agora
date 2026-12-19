@@ -305,7 +305,8 @@ dialog input { margin-top: 8px; }
 .agent-ask-actions svg, .agent-thread-header svg { width: 17px; height: 17px; }
 .agent-thread { display: flex; flex-direction: column; width: 46%; min-width: 330px; max-width: 680px; border-left: 1px solid var(--border); background: var(--page); min-height: 0; }
 .agent-thread-header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; min-height: 49px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.agent-thread-header h2 { font-size: 14px; font-weight: 500; flex: 1; }
+.agent-thread-header h2 { margin: 0; font-size: 14px; font-weight: 500; line-height: 20px; }
+.agent-thread-heading { flex: 1; min-width: 0; }
 .agent-thread-header button { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .agent-thread-loading, .agent-recovery { padding: 12px 20px; }
 .agent-recovery p { margin: 8px 0 0; font-size: 12px; }

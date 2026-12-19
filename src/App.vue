@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ChatClient, initialState } from './hermes/chat'
 import ChatSurface from './ChatSurface.vue'
 import AgentView from './AgentView.vue'
+import ThreadModel from './ThreadModel.vue'
 import { AgentChannel, agentChannelState } from './hermes/agent-channel'
 import NotificationToggle from './NotificationToggle.vue'
 import { notificationState, ReplyNotifications } from './reply-notifications'
@@ -56,6 +57,10 @@ const sidebarOpen = ref(false)
 function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
 const view = ref<'agent' | 'chat' | 'results' | 'memory' | 'cron' | 'settings'>(isAgentURL(new URL(window.location.href)) ? 'agent' : 'chat')
 const agent = reactive(agentChannelState())
+const selectedThreadState = computed(() => {
+  const thread = agent.threads.get(agent.selected)?.state
+  return thread?.selected === agent.selected ? thread : undefined
+})
 const agentUnread = computed(() => agent.entries.some(entry => entry.unread))
 const agentChannel = new AgentChannel(agent)
 agentChannel.onChange = () => { void chat.refreshSessions() }
@@ -410,7 +415,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <header class="conversation-header">
         <button v-if="mobile" ref="menuButton" class="mobile-menu" aria-label="Open navigation" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="openSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16" /></svg></button>
         <button v-if="mobile && view === 'agent' && agent.selected" class="mobile-menu" aria-label="Close thread" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
-        <div class="conversation-heading"><h1>{{ view === 'agent' ? (mobile && agent.selected ? 'Thread' : 'Agent') : view === 'settings' ? 'Settings' : view === 'memory' ? (mobile ? 'Memory' : memoryTitle) : view === 'cron' ? (mobile ? 'Jobs' : 'Cron jobs') : view === 'results' ? 'Results' : state.title }}</h1></div>
+        <div class="conversation-heading"><h1>{{ view === 'agent' ? (mobile && agent.selected ? 'Thread' : 'Agent') : view === 'settings' ? 'Settings' : view === 'memory' ? (mobile ? 'Memory' : memoryTitle) : view === 'cron' ? (mobile ? 'Jobs' : 'Cron jobs') : view === 'results' ? 'Results' : state.title }}</h1><ThreadModel v-if="mobile && view === 'agent' && agent.selected" :model="selectedThreadState?.model" :provider="selectedThreadState?.provider" /></div>
         <button v-if="mobile && view === 'agent' && agent.selected" class="text-button" @click="selectSession({ id: agent.selected, profile: state.launchProfile })">Open chat</button>
         <div v-if="!mobile && state.selected && view === 'chat'" class="header-actions">
           <ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" />

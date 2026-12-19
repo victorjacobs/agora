@@ -163,8 +163,15 @@ Unknown. Empty live assistant rows remain mounted through early thinking/status
 updates, independently of whether reasoning text has arrived.
 
 Classic chat and Agent use the same compact, one-line, auto-growing composer.
-Model/reasoning controls remain available in classic chat and the Agent root;
-thread replies remain settings-free, inline after the messages on desktop and
+Model/reasoning controls remain available in classic chat and the Agent root.
+The root's explicitly applied model/provider choice is durable Agent-owned
+metadata scoped by verified endpoint, principal and profile. New root clients
+restore it through session-scoped Hermes settings; existing thread clients retain
+their own settings. Never persist an inventory default as an explicit choice,
+silently approve a guarded switch, or send under a fallback while restoration is
+unresolved. The read-only model label beneath the thread title uses that selected
+thread's actual state, not the root preference; absent models stay absent.
+Thread replies remain settings-free, inline after the messages on desktop and
 bottom-pinned with a separately scrolling transcript on mobile. `inline-flow`
 controls desktop scrolling independently of the compact `inline-reply` styling.
 Browser checks cover short/long threads, expanded drafts and reduced viewport

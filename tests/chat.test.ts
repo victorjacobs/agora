@@ -890,6 +890,7 @@ describe('chat recovery and session ownership', () => {
     const { state, gateway, chat } = setup('a')
     await chat.start('work')
     await chat.refreshSettings()
+    const applied = vi.fn(); chat.onModelApplied = applied
     const providers = [{ slug: 'configured', name: 'Configured', models: ['first', 'second'] }]
     state.modelProviders = providers
     const ordinary = vi.mocked(gateway.request).getMockImplementation()!
@@ -915,6 +916,7 @@ describe('chat recovery and session ownership', () => {
     expect(state.reasoning).toBe('high')
     expect(state.reasoningWire).toBe('medium')
     expect(state.settingsNotice).toBe('Hermes warning')
+    expect(applied).toHaveBeenCalledExactlyOnceWith({ model: 'second', provider: 'configured' })
     chat.dispose()
   })
 
@@ -933,6 +935,7 @@ describe('chat recovery and session ownership', () => {
       return ordinary(method, params, timeout)
     })
     const choice = { model: 'second', provider: 'configured' }
+    const applied = vi.fn(); chat.onModelApplied = applied
     await chat.chooseModel(choice)
     expect(state.model).toBe('first')
     expect(state.modelConfirmation?.message).toContain('costs more')
@@ -943,6 +946,7 @@ describe('chat recovery and session ownership', () => {
     expect(state.modelConfirmation).toBeUndefined()
     expect(state.model).toBe('first')
     expect(state.settingsNotice).toContain('queued for the next turn')
+    expect(applied).not.toHaveBeenCalled()
     expect(gateway.request).toHaveBeenLastCalledWith('config.get', expect.anything())
     expect(vi.mocked(gateway.request).mock.calls.filter(call => call[0] === 'config.set').at(-1)?.[1]).toMatchObject({ value: 'second --provider configured --session', session_id: 'runtime-a', scope: 'session', confirm_expensive_model: true })
     chat.dispose()

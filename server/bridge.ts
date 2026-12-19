@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { AgentStore, agentOwner, agentPrincipal, type AgentReference } from './agent-store.ts'
+import { AgentStore, agentOwner, agentPrincipal, validAgentModelToken, type AgentReference } from './agent-store.ts'
 import { AGENT_OLDEST_LIMIT, AGENT_SUMMARY_LIMIT, AGENT_SUMMARY_TTL, originalAgentAsk, summarizeAgent } from './agent-summary.ts'
 
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -376,15 +376,20 @@ export class HermesBridge {
       if (ids.length) return json(response, 200, { scope, principal, profile, entries: entries.map(({ id, order, created }) => ({ id, order, created })), hasMore: false, summaryCache: true, summaryPending: entries.some(entry => this.agentJobs.get(JSON.stringify([owner, profile, entry.id]))?.pending) })
       const page = this.agentStore.list(owner, profile, before)
       const summaryPending = this.refreshAgent(owner, profile, page.entries, session)
-      return json(response, 200, { scope, principal, profile, ...page, summaryCache: true, summaryPending })
+      return json(response, 200, { scope, principal, profile, ...page, modelPreference: this.agentStore.modelPreference(owner, profile), summaryCache: true, summaryPending })
     }
     let value: unknown
     try { value = JSON.parse(await readBody(request, 16_384) || ''); stillCurrent() }
     catch (error) { if (error instanceof BridgeError) throw error; throw new BridgeError(400, 'Invalid Agent reference.') }
-    const body = value as { id?: unknown; scope?: unknown; action?: unknown; ids?: unknown; readThrough?: unknown } | null
+    const body = value as { id?: unknown; scope?: unknown; action?: unknown; ids?: unknown; readThrough?: unknown; model?: unknown; provider?: unknown } | null
     if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.scope !== 'string') throw new BridgeError(400, 'Invalid Agent request.')
     if (body.scope !== scope) throw new BridgeError(409, 'Your Hermes scope changed. Reopen Agent view before writing a reference.')
     const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(id)
+    if (body.action === 'model') {
+      if (Object.keys(body).length !== 4 || !validAgentModelToken(body.model) || !validAgentModelToken(body.provider)) throw new BridgeError(400, 'Invalid Agent model preference.')
+      const modelPreference = this.agentStore.saveModelPreference(owner, profile, { model: body.model, provider: body.provider })
+      return json(response, 200, { scope, principal, profile, modelPreference })
+    }
     if (body.action === 'refresh') {
       if (Object.keys(body).length !== 3 || !Array.isArray(body.ids) || body.ids.length > 40 || !body.ids.every(validId)) throw new BridgeError(400, 'Invalid Agent refresh.')
       const entries = [...new Set(body.ids as string[])].map(id => this.agentStore!.get(owner, profile, id))

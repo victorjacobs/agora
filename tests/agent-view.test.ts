@@ -90,6 +90,48 @@ it('renders only the original ask and an accessible reply link, never answer exc
   child.connection = 'reconnecting'; await nextTick()
   expect(host.querySelector('.agent-ask-actions [role=status]')?.textContent).toContain('Unknown')
 })
+it('shows the selected thread model beneath its heading, not the new-ask model or a loading fallback', async () => {
+  const { host, state } = fixture()
+  const child = reactive(initialState())
+  Object.assign(child, { selected: 'root', connection: 'ready', model: 'thread-model', provider: 'thread-provider', messages: [{ key: 'root', role: 'user', text: 'Original first ask' }] })
+  state.root = { state: { ...initialState(), model: 'new-ask-model' }, dispose() {} } as unknown as ChatClient
+  state.threads.set('root', { state: child, dispose() {}, canSend: () => false, canSteer: () => false } as unknown as ChatClient)
+  state.selected = 'root'
+  await nextTick()
+  const label = () => host.querySelector('.agent-thread-header .thread-model')
+  expect(label()?.textContent).toBe('thread-model')
+  expect(label()?.getAttribute('title')).toContain('thread-provider')
+  expect(host.querySelector('.agent-thread-header')?.textContent).not.toContain('new-ask-model')
+  child.model = 'updated-thread-model'; await nextTick()
+  expect(label()?.textContent).toBe('updated-thread-model')
+  child.selected = 'different'; await nextTick()
+  expect(label()).toBeNull()
+  child.selected = 'root'; child.model = ''; await nextTick()
+  expect(label()).toBeNull()
+})
+it('blocks root Send during model restoration and exposes an explicit preference retry without locking the draft', async () => {
+  const { host, state, channel } = fixture()
+  const child = reactive(initialState())
+  Object.assign(child, { connection: 'ready', draft: 'Keep my model and draft' })
+  state.root = { state: child, dispose() {}, canSend: () => true, canSteer: () => false } as unknown as ChatClient
+  state.modelRestoring = true
+  await nextTick()
+  const send = () => host.querySelector<HTMLButtonElement>('.agent-channel .send')!
+  expect(send().disabled).toBe(true)
+  expect(host.querySelector<HTMLTextAreaElement>('#agent-root')?.disabled).toBe(false)
+  state.modelRestoring = false; state.modelError = 'Saved model unavailable. Retry or pick an available model.'
+  const retry = vi.spyOn(channel, 'retryModelPreference').mockResolvedValue()
+  await nextTick()
+  expect(send().disabled).toBe(true)
+  const warning = host.querySelector('.agent-channel .banner[role=alert]')!
+  expect(warning.textContent).toContain('Saved model unavailable')
+  warning.querySelector<HTMLButtonElement>('button')!.click()
+  expect(retry).toHaveBeenCalledOnce()
+  state.modelReady = true; state.modelError = 'Model preference not saved. Retry to remember it next launch.'
+  await nextTick()
+  expect(send().disabled).toBe(false)
+  expect(child.draft).toBe('Keep my model and draft')
+})
 it('renders the cached original ask immediately instead of the generated title without a prompt preview', async () => {
   const { host, state } = fixture()
   Object.assign(state, { summaryCache: true })
