@@ -56,6 +56,7 @@ let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: 
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 let modelPreferenceEnabled = false, modelPreference = null
 const sessionModels = new Map()
+const preparedIds = new Set()
 const owners = new Map()
 const syntheticSubagents = new Map()
 const pending = new Map()
@@ -90,6 +91,14 @@ try {
         assert.equal(url.searchParams.get('profile'), 'work')
         if (request.method() === 'POST') {
           const body = request.postDataJSON()
+          if (body.action === 'prepare') {
+            assert.deepEqual(Object.keys(body).sort(), ['action', 'id', 'scope'])
+            assert.equal(body.scope, scope)
+            const stored = rows.get(body.id)
+            const prepared = Boolean(stored && (stored.messages.length || sessionModels.has(body.id) || stored.persisted))
+            if (prepared && !references.some(entry => entry.id === body.id)) preparedIds.add(body.id)
+            return route.fulfill({ json: { scope, principal, profile: 'work', id: body.id, prepared } })
+          }
           if (body.action === 'model') {
             assert.equal(modelPreferenceEnabled, true)
             assert.deepEqual(Object.keys(body).sort(), ['action', 'model', 'provider', 'scope'])
@@ -105,16 +114,20 @@ try {
           if (rejectMapping) return route.fulfill({ status: 503, json: { detail: 'Fictional metadata outage. The chat is safe in classic history.' } })
           let entry = references.find(row => row.id === id)
           if (!entry) { entry = { id, order: ++order, created: now }; references.push(entry) }
+          preparedIds.delete(id)
           result = { scope, principal, profile: 'work', entry }
         } else {
           const before = Number(url.searchParams.get('before'))
           const ids = url.searchParams.getAll('id')
           const available = references.filter(row => ids.length ? ids.includes(row.id) : !before || row.order < before)
           const entries = available.slice(-40)
-          result = { scope, principal, profile: 'work', entries, hasMore: !ids.length && available.length > entries.length }
+          result = { scope, principal, profile: 'work', entries, hasMore: !ids.length && available.length > entries.length, preparedSessions: true, ...(ids.length ? { preparedIds: ids.filter(id => preparedIds.has(id)) } : {}) }
           if (modelPreferenceEnabled) result.modelPreference = modelPreference
         }
-      } else if (path === '/api/sessions') result = { sessions: [...rows].filter(([, row]) => row.messages.length).map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: id === 'main', last_active: now / 1000 })), total: rows.size, offset: Number(url.searchParams.get('offset')), limit: 20 }
+      } else if (path === '/api/sessions') {
+        const available = [...rows].filter(([id, row]) => row.messages.length || sessionModels.has(id) || row.persisted)
+        result = { sessions: available.map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: id === 'main', last_active: now / 1000 })), total: available.length, offset: Number(url.searchParams.get('offset')), limit: 20 }
+      }
       else if (/^\/api\/sessions\/[^/]+$/.test(path)) { const id = path.split('/')[3]; if (!rows.has(id)) return route.fulfill({ status: 404, json: {} }); result = { id, profile: 'work', title: rows.get(id).title, pinned: id === 'main' } }
       else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) {
         const id = path.split('/')[3], row = rows.get(id)
@@ -138,7 +151,7 @@ try {
         if (call.method === 'session.active_list') result = { sessions: [...rows].map(([id, row]) => ({ id: `runtime-${id}`, session_key: id, profile: 'work', status: row.running ? 'working' : 'idle' })) }
         else if (call.method === 'session.create' || call.method === 'session.resume') {
           const id = call.method === 'session.create' ? `ask-${++serial}` : call.params.session_id
-          if (!rows.has(id)) rows.set(id, { title: 'New chat', messages: [], running: false })
+          if (!rows.has(id)) rows.set(id, { title: modelPreferenceEnabled ? '' : 'New chat', messages: [], running: false })
           owners.set(id, ws)
           result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: sessionModels.get(id) || 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, ...(rows.get(id).running ? { inflight: { user: rows.get(id).messages.findLast(message => message.role === 'user')?.content || '', assistant: '' } } : {}), open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
         } else if (call.method === 'prompt.submit') {
@@ -774,6 +787,9 @@ try {
   await capture(feedPage, 'mobile-agent-older-anchored')
   await scrolling.close()
   modelPreferenceEnabled = true
+  rows.set('ordinary-untitled', { title: '', messages: [{ id: 1, role: 'user', content: 'Fictional ordinary untitled chat.' }], running: false })
+  rows.set('ordinary-empty', { title: '', messages: [], running: false, persisted: true })
+  const asksBeforePreparation = references.length
   const modelContext = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(modelContext)
   const modelPage = await modelContext.newPage(); modelPage.on('pageerror', error => errors.push(error.message))
@@ -784,6 +800,10 @@ try {
   await modelPage.locator('.agent-channel select[aria-label="Model"]').selectOption(savedChoice)
   assert.equal((await saved).ok(), true)
   assert.deepEqual(await modelPage.evaluate(async () => (await (await fetch('/api/agora/agent?profile=work')).json()).modelPreference), { model: 'fixture-review', provider: 'fixture' })
+  await modelPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled chat').length === 2)
+  assert.equal(references.length, asksBeforePreparation, 'Preparing the model must not create a phantom Agent ask')
+  assert.ok(preparedIds.size > 0, 'The fixture persists explicit prepared-session provenance')
+  const preparedBeforeRelaunch = [...preparedIds]
   await modelContext.close()
   const relaunched = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(relaunched)
@@ -792,6 +812,11 @@ try {
   await relaunchedPage.goto(`${origin}/?view=agent`)
   await relaunchedPage.waitForFunction(choice => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select?.value === choice && !select.disabled }, savedChoice)
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, submissionsBeforeRestore, 'Relaunch restores settings without submitting a prompt')
+  await relaunchedPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled chat').length === 2)
+  const preparedReadback = await relaunchedPage.evaluate(async ids => (await (await fetch('/api/agora/agent?profile=work' + ids.map(id => '&id=' + encodeURIComponent(id)).join(''))).json()).preparedIds, preparedBeforeRelaunch)
+  assert.deepEqual(preparedReadback, preparedBeforeRelaunch, 'Prepared sessions remain classified for a fresh client')
+  assert.equal(references.length, asksBeforePreparation)
+  await capture(relaunchedPage, 'desktop-prepared-chats-hidden')
   await relaunchedPage.locator('#agent-root').fill('Review the fictional rollout with the remembered model.')
   await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').selectOption(JSON.stringify(['fixture', 'fixture-guarded']))
   await relaunchedPage.getByText('Fictional guarded-model confirmation.', { exact: true }).waitFor()
@@ -803,6 +828,7 @@ try {
   await relaunchedPage.locator('.agent-question').filter({ hasText: 'Review the fictional rollout with the remembered model.' }).waitFor()
   const modelThread = references.at(-1).id
   assert.equal(sessionModels.get(modelThread), 'fixture-review', 'New asks use the restored session model')
+  assert.equal(preparedIds.has(modelThread), false, 'Accepted reference mapping promotes the prepared session')
   await relaunchedPage.waitForFunction(choice => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select?.value === choice && !select.disabled }, savedChoice)
   await relaunchedPage.goto(`${origin}/?view=agent&thread=linux`)
   await relaunchedPage.locator('.agent-thread-header .thread-model').filter({ hasText: 'gpt-6.1' }).waitFor()
@@ -821,6 +847,17 @@ try {
   assert.ok(modelHeader.modelRight <= modelHeader.actionLeft, 'Mobile model label does not overlap Open chat')
   assert.equal(await relaunchedPage.locator('.agent-thread select[aria-label="Model"]').count(), 0, 'Thread label does not add another model picker')
   await capture(relaunchedPage, 'mobile-thread-remembered-model')
+  await relaunchedPage.getByRole('button', { name: 'Open navigation', exact: true }).click()
+  const drawer = relaunchedPage.locator('.conversation-drawer')
+  await drawer.waitFor({ state: 'visible' })
+  const agentBox = await drawer.getByRole('button', { name: 'Agent', exact: true }).boundingBox()
+  const chatBox = await drawer.getByRole('button', { name: 'Chat', exact: true }).boundingBox()
+  assert.ok(agentBox.y + agentBox.height <= chatBox.y, 'Agent is the first mobile workspace action')
+  assert.equal(await drawer.getByRole('button', { name: 'New chat', exact: true }).count(), 0)
+  assert.equal(await drawer.getByRole('button', { name: 'Memory', exact: true }).count(), 0)
+  assert.equal(await drawer.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Untitled chat', exact: true }).count(), 2, 'Ordinary untitled chats stay visible; prepared Agent sessions stay hidden')
+  await capture(relaunchedPage, 'mobile-agent-first-sidebar')
+  await relaunchedPage.keyboard.press('Escape')
   await relaunchedPage.reload()
   await relaunchedPage.locator('.conversation-heading .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
   await relaunched.close()

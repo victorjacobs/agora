@@ -42,6 +42,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
   let pauseMetadata: (() => Promise<void>) | undefined
   let agentFailure = false
   let agentTitle = 'Cached title'
+  let agentMetadata: Record<string, unknown> | undefined
   let pauseOldest: (() => Promise<void>) | undefined
   let oldestReads = 0
   let oldestPage: Record<string, unknown> | undefined
@@ -100,7 +101,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     }
     if (/^\/api\/sessions\/cached(?:-\d+)?$/.test(url.pathname) && request.method === 'GET') {
       if (pauseMetadata) await pauseMetadata()
-      return send({ id: url.pathname.split('/').at(-1), profile: url.searchParams.get('profile'), title: agentTitle, last_active: 1700000000, message_count: 900 }, agentFailure ? 503 : 200)
+      return send(agentMetadata || { id: url.pathname.split('/').at(-1), profile: url.searchParams.get('profile'), title: agentTitle, last_active: 1700000000, message_count: 900 }, agentFailure ? 503 : 200)
     }
     if (/^\/api\/sessions\/cached(?:-\d+)?\/messages$/.test(url.pathname)) {
       const oldest = url.searchParams.get('order') === 'oldest'
@@ -200,6 +201,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
       else pauseRefresh = wait
       return { started, release }
     },
+    metadata: (value: Record<string, unknown>) => { agentMetadata = value },
     restart: (endpoint = upstreamOrigin) => {
       bridge.dispose()
       bridge = new HermesBridge(endpoint, fetch, { publicOrigin, ...options })
@@ -213,6 +215,60 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
 }
 
 describe('local remote-Hermes connection', () => {
+  it('durably classifies prepared chats without phantom asks and promotes only explicit accepted references', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const first = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async (target = path, cookie = first.cookie) => (await test.request(target, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    const post = (body: object) => test.request(path, { method: 'POST', headers: { Cookie: first.cookie, Origin: test.origin }, body: JSON.stringify({ scope, ...body }) })
+    expect((await post({ action: 'prepare', id: 'test' })).status).toBe(200)
+    expect((await get()).entries).toEqual([])
+    const lookup = `${path}&id=test&id=ordinary&id=missing`
+    expect(await get(lookup)).toMatchObject({ entries: [], preparedIds: ['test'], hasMore: false })
+    expect((await post({ action: 'prepare', id: 'missing' })).status).toBe(200)
+    expect(await get(lookup)).toMatchObject({ entries: [], preparedIds: ['test'] })
+    const device = await test.login()
+    expect((await get(lookup, device.cookie)).preparedIds).toEqual(['test'])
+    test.restart()
+    const next = await test.login()
+    expect((await get(lookup, next.cookie)).preparedIds).toEqual(['test'])
+    expect((await get('/api/agora/agent?profile=other&id=test', next.cookie)).preparedIds).toEqual([])
+    test.principal('bob')
+    expect((await get(lookup, next.cookie)).preparedIds).toEqual([])
+    test.principal('alice')
+    const promoted = await test.request(path, { method: 'POST', headers: { Cookie: next.cookie, Origin: test.origin }, body: JSON.stringify({ scope, id: 'test' }) })
+    expect(promoted.status).toBe(200)
+    expect(await get(lookup, next.cookie)).toMatchObject({ entries: [{ id: 'test' }], preparedIds: [] })
+  })
+
+  it.each(['id', 'profile'])('rejects prepared provenance when native %s verification resolves another stored identity', async field => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(`${path}&id=cached`, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    test.metadata({ id: 'cached', profile: 'work', [field]: 'other' })
+    const result = await test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'prepare', id: 'cached' }) })
+    expect(result.status).toBe(502)
+    expect(await get()).toMatchObject({ entries: [], preparedIds: [] })
+  })
+
+  it('rejects delayed prepared provenance when its verified principal changes during native metadata lookup', async () => {
+    const test = await fixture(undefined, { agentDb: sessionDatabase() })
+    const { cookie } = await test.login()
+    const path = '/api/agora/agent?profile=work'
+    const get = async () => (await test.request(`${path}&id=cached`, { headers: { Cookie: cookie } })).json()
+    const { scope } = await get()
+    const pause = test.pause('metadata')
+    const saving = test.request(path, { method: 'POST', headers: { Cookie: cookie, Origin: test.origin }, body: JSON.stringify({ scope, action: 'prepare', id: 'cached' }) })
+    await pause.started
+    test.principal('bob'); pause.release()
+    expect((await saving).status).toBe(409)
+    test.principal('alice')
+    expect(await get()).toMatchObject({ entries: [], preparedIds: [] })
+  })
+
   it('stores bounded model preferences separately from logins and isolates principal and profile', async () => {
     const test = await fixture(undefined, { agentDb: sessionDatabase() })
     const { cookie } = await test.login()

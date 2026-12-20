@@ -47,8 +47,7 @@ try {
       const id = path.split('/')[3]
       const messages = id === 'notes' ? [{ id: 1, role: 'user', content: 'Summarise the latest run.' }, { id: 2, role: 'assistant', content: 'The checks passed. Two follow-ups are ready to review.' }] : [{ id: 1, role: 'assistant', content: answers[Number(id.at(-1))] }]
       result = { session_id: id, profile: 'default', messages, pagination: { returned: messages.length, offset: 0, limit: 50 } }
-    } else if (path === '/api/memory') result = { active: '', builtin_files: { memory: 120, user: 60 }, providers: [] }
-    else if (path === '/api/learning/graph') result = { nodes: [{ id: 'memory:memory:0:abcdef', kind: 'memory', memorySource: 'memory', label: 'Fictional release checklist' }, { id: 'memory:profile:1:123abc', kind: 'memory', memorySource: 'profile', label: 'Communication preferences' }], memory: [{ source: 'memory', fingerprint: 'abcdef', body: 'Verify checks before publishing.' }, { source: 'profile', fingerprint: '123abc', body: 'Prefers concise replies.' }] }
+    }
     else throw new Error(`Unexpected fixture API: ${path}`)
     await route.fulfill({ json: result })
   })
@@ -72,8 +71,7 @@ try {
       else if (request.method === 'model.options') result = { provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', models: ['fictional'] }] }
       else if (request.method === 'cli.exec') { quotaCalls++; assert.deepEqual(request.params.argv, ['usage', '--provider', 'fixture', '--json', '--profile=default']); result = { blocked: false, code: 0, output: JSON.stringify({ windows: [], details: [] }) } }
       else if (request.method === 'config.get') result = { value: request.params.key === 'prompt' ? 'Ask before publishing.' : 'medium' }
-      else if (request.method === 'profiles.describe') result = { name: 'default', soul: 'Be direct and practical.' }
-      else if (request.method === 'command.dispatch') result = { type: 'exec', output: 'No pending memory writes.' }
+
       else if (request.method === 'client.capabilities') result = {}
       else throw new Error(`Unexpected fixture RPC: ${request.method}`)
       ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
@@ -124,7 +122,7 @@ try {
   await assertSlashHit()
   await destination('Settings')
   assert.equal(await page.locator('.slash-picker').isVisible(), false)
-  await destination('Chat')
+  await select('Session history', 'Deployment notes')
   assert.equal(await page.locator('#prompt').inputValue(), '/')
   await assertSlashHit()
   await page.getByRole('option', { name: '/help Fictional help', exact: true }).click()
@@ -142,9 +140,10 @@ try {
   await open()
   assert.equal(await sheet.getByLabel('Search chats', { exact: true }).isVisible(), true)
   assert.equal(await sheet.getByRole('navigation', { name: 'Session history' }).isVisible(), true)
-  assert.equal(await sheet.getByRole('button', { name: 'New chat', exact: true }).isVisible(), true)
+  assert.equal(await sheet.getByRole('button', { name: 'New chat', exact: true }).count(), 0)
+  assert.equal(await sheet.getByRole('button', { name: 'Memory', exact: true }).count(), 0)
   assert.equal(await sheet.locator('.notification-control, .provider-quota').count(), 0)
-  assert.equal(await sheet.getByLabel('2 pending memory updates', { exact: true }).innerText(), '2')
+  assert.equal(await page.locator('.transcript .memory-approval').count(), 2, 'Removing Memory navigation retains explicit inline approvals')
   assert.equal(await sheet.locator('.drawer-account').innerText(), 'Fictional operator\nSign out')
   await capture('mobile-sidebar', 'Open shared left drawer / history, workspaces, account footer')
   await page.keyboard.press('Tab')
@@ -153,8 +152,8 @@ try {
   assert.equal(await page.locator('#prompt').evaluate(el => el === document.activeElement), false)
   await page.keyboard.press('Escape'); await closed()
   await open(); await page.mouse.click(380, 100); await closed()
-  // Selecting the already active destination is also a terminal close action.
-  await destination('Chat')
+  // Selecting the already active chat is also a terminal close action.
+  await select('Session history', 'Deployment notes')
   const resumesBeforeRoundTrip = rpcCalls.filter(call => call.method === 'session.resume').length
   await destination('Settings')
   assert.equal(quotaCalls, 0)
@@ -172,15 +171,7 @@ try {
   assert.equal(await page.locator('.result-card').count(), 1)
   await select('Result jobs', 'All results')
   assert.equal(await page.locator('.result-card').count(), 3)
-  await destination('Memory')
-  await page.locator('.memory-view .memory-approval').first().waitFor()
-  await capture('mobile-memory', 'Memory / Pending updates')
-  for (const section of ['Saved memory', 'User profile', 'Soul & instructions', 'Memory providers', 'Pending updates']) {
-    await select('Memory sections', section)
-    await open()
-    assert.match(await sheet.getByRole('navigation', { name: 'Memory sections' }).locator('[aria-current="page"]').innerText(), new RegExp(section))
-    await page.keyboard.press('Escape'); await closed()
-  }
+
   await destination('Jobs')
   await page.locator('.cron-job-heading').waitFor()
   await capture('mobile-jobs', 'Jobs / Daily brief')
@@ -191,7 +182,7 @@ try {
   await open(); await sheet.getByRole('button', { name: 'New job', exact: true }).click(); await closed()
   await page.locator('.cron-editor').waitFor()
   await select('Scheduled jobs', 'Weather summary')
-  await destination('Chat')
+  await select('Session history', 'Deployment notes')
   assert.equal(await page.locator('#prompt').inputValue(), 'Keep this unsent draft')
   assert.equal(new URL(page.url()).searchParams.get('session'), 'notes')
   assert.equal(rpcCalls.filter(call => call.method === 'session.resume').length, resumesBeforeRoundTrip)
@@ -212,7 +203,7 @@ try {
   await prompt.fill(longDraft); await page.keyboard.press('Enter'); longDraft += '\n'
   assert.equal(await prompt.inputValue(), longDraft)
   await prompt.blur()
-  await destination('Settings'); await destination('Chat')
+  await destination('Settings'); await select('Session history', 'Deployment notes')
   assert.equal(await prompt.inputValue(), longDraft)
   assert.equal(await page.locator('.attachment-preview img').count(), 1)
   const cdp = await context.newCDPSession(page)
@@ -345,7 +336,7 @@ try {
   await page.keyboard.press('Escape'); await closed()
   await page.setViewportSize({ width: 390, height: 844 })
   checks.push('Actual CDP touch: short admitted edge release completes opening; cancellation and vertical-scroll intent leave drawer closed; 700x390 short drawer scrolls history/footer into reachable hit-tested controls')
-  checks.push('390x844: no tabs, More sheet, body selectors or reserved tab space; shared drawer opens from EVERY workspace; all Results/Memory/Jobs selections and Settings; native focus containment/restoration, Escape, backdrop and same-destination closure; lazy quota; draft/runtime URL and attachment retained; native touch Enter newline')
+  checks.push('390x844: no tabs, More sheet, body selectors or reserved tab space; shared drawer opens from EVERY workspace; all Results/Jobs selections; Memory and redundant New chat absent and Settings; native focus containment/restoration, Escape, backdrop and same-destination closure; lazy quota; draft/runtime URL and attachment retained; native touch Enter newline')
   checks.push('CDP env bottom inset 34px and 0px: wrapper and drawer safe-area ownership; simulated BOTH viewports shrink to 500px; long draft/image retained; Send/remove hit tested; full-height restoration')
   await open()
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -370,14 +361,14 @@ try {
   images.push({ path, view: 'Desktop Settings / unchanged workspace and fixed cog', viewport: page.viewportSize(), browser: browser.version(), data: 'Same fictional full-App fixture' })
   checks.push('1280x900: desktop 54px rail, 286px permanent sidebar, Settings full-width and cog bottom-pinned independently of scrolling; breakpoint closes modal')
   await page.setViewportSize({ width: 390, height: 844 })
-  await open(); await sheet.getByRole('button', { name: 'New chat', exact: true }).click(); await closed()
+  await open(); await sheet.getByRole('button', { name: 'Chat', exact: true }).click(); await closed()
   await page.waitForURL(url => url.searchParams.get('session') === 'new')
   assert.equal(rpcCalls.filter(call => call.method === 'session.create').length, 1)
   await open(); await sheet.getByRole('button', { name: 'Sign out', exact: true }).click()
   await page.getByRole('link', { name: 'Sign in with Hermes', exact: true }).waitFor()
   assert.equal(await page.locator('dialog[open], .conversation-edge').count(), 0)
   assert.equal(signedOut, true)
-  checks.push('New chat from non-chat workspace closes drawer and creates once; drawer sign-out reaches fixture endpoint and leaves no modal, inert workspace or edge target')
+  checks.push('Chat from non-chat workspace closes drawer and creates once; drawer sign-out reaches fixture endpoint and leaves no modal, inert workspace or edge target')
   assert.deepEqual(errors, [])
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
   const manifest = { branch: git('branch', '--show-current'), base: git('merge-base', 'HEAD', 'origin/main'), changedFiles: git('status', '--short'), command: `AGORA_BROWSER_PATH=${executablePath} nix develop path:. --command node scripts/mobile-navigation-smoke.mjs`, result: 'PASS', images, checks, headerInspection, pageErrors: errors, limitations: ['Chromium emulation, not physical iOS; OverscrollHistoryNavigation disabled for application gesture isolation', 'Bottom safe area simulated as 34px and 0px; physical home-indicator confirmation remains outstanding', 'Keyboard visibility simulated with BOTH innerHeight and visualViewport height at 500; cropped screenshots show actual app layout, not a physical virtual keyboard', 'Header computed styles and closed-dialog checks in Chromium do not prove iOS compositor behavior', 'Fictional fixtures, not live authenticated Hermes acceptance'] }

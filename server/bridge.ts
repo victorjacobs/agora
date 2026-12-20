@@ -373,10 +373,10 @@ export class HermesBridge {
         const entry = this.agentStore!.get(owner, profile, id)
         return entry ? [entry] : []
       })
-      if (ids.length) return json(response, 200, { scope, principal, profile, entries: entries.map(({ id, order, created }) => ({ id, order, created })), hasMore: false, summaryCache: true, summaryPending: entries.some(entry => this.agentJobs.get(JSON.stringify([owner, profile, entry.id]))?.pending) })
+      if (ids.length) return json(response, 200, { scope, principal, profile, entries: entries.map(({ id, order, created }) => ({ id, order, created })), preparedIds: [...new Set(ids)].filter(id => this.agentStore!.prepared(owner, profile, id)), hasMore: false, summaryCache: true, summaryPending: entries.some(entry => this.agentJobs.get(JSON.stringify([owner, profile, entry.id]))?.pending) })
       const page = this.agentStore.list(owner, profile, before)
       const summaryPending = this.refreshAgent(owner, profile, page.entries, session)
-      return json(response, 200, { scope, principal, profile, ...page, modelPreference: this.agentStore.modelPreference(owner, profile), summaryCache: true, summaryPending })
+      return json(response, 200, { scope, principal, profile, ...page, preparedSessions: true, modelPreference: this.agentStore.modelPreference(owner, profile), summaryCache: true, summaryPending })
     }
     let value: unknown
     try { value = JSON.parse(await readBody(request, 16_384) || ''); stillCurrent() }
@@ -404,12 +404,28 @@ export class HermesBridge {
       if (!entry) throw new BridgeError(404, 'Agent reference not found.')
       return json(response, 200, { scope, principal, profile, entry, summaryCache: true })
     }
-    if (Object.keys(body).length !== 2 || !validId(body.id)) throw new BridgeError(400, 'Invalid Agent reference.')
+    const preparing = body.action === 'prepare'
+    if (Object.keys(body).length !== (preparing ? 3 : 2) || !validId(body.id)) throw new BridgeError(400, 'Invalid Agent reference.')
     const metadata = await session.native.request(`/api/sessions/${encodeURIComponent(body.id)}?profile=${encodeURIComponent(profile)}`)
+    // Fresh runtimes need not have a stored row until a model switch or first prompt.
+    if (preparing && metadata.status === 404) {
+      stillCurrent()
+      return json(response, 200, { scope, principal, profile, id: body.id, prepared: false })
+    }
     if (!metadata.ok) throw new BridgeError(metadata.status === 404 ? 404 : 503, 'The stored chat could not be verified. No Agent reference was written.')
     const stored = await metadata.json() as { id?: unknown; profile?: unknown }
     if (stored.id !== body.id || stored.profile !== profile) throw new BridgeError(502, 'Hermes returned a different stored chat identity. No Agent reference was written.')
+    const verified = await session.native.request('/api/auth/me')
+    if (!verified.ok) throw new BridgeError(verified.status === 401 ? 401 : 503, 'Agent identity is unavailable. No reference was written.')
+    let verifiedOwner: string
+    try { verifiedOwner = agentOwner(this.endpoint.href, await verified.json()) }
+    catch { throw new BridgeError(503, 'Agent identity is unavailable. No reference was written.') }
     stillCurrent()
+    if (verifiedOwner !== owner) throw new BridgeError(409, 'Your Hermes scope changed. No Agent reference was written.')
+    if (preparing) {
+      this.agentStore.prepare(owner, profile, body.id)
+      return json(response, 200, { scope, principal, profile, id: body.id, prepared: true })
+    }
     return json(response, 200, { scope, principal, profile, entry: this.agentStore.add(owner, profile, body.id), summaryCache: true })
   }
 

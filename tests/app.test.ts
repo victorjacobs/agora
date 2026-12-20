@@ -39,6 +39,18 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it.each(['/?view=memory', '/?view=memory&session=stored'])('normalizes the retired Memory URL %s without mounting a memory workspace', async url => {
+    window.history.replaceState(null, '', url)
+    const { host } = mountApp()
+    await nextTick()
+    expect(new URL(window.location.href).searchParams.get('view')).not.toBe('memory')
+    expect(host.querySelector('[aria-label="Memory"], .memory-view, .memory-state-view')).toBeNull()
+    window.history.replaceState(null, '', url)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await nextTick()
+    expect(new URL(window.location.href).searchParams.get('view')).not.toBe('memory')
+    window.history.replaceState(null, '', '/?view=chat')
+  })
   it('shows the owning thread model in the mobile header without a thread model picker', async () => {
     window.history.replaceState(null, '', '/?view=agent')
     vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)' })))
@@ -398,29 +410,38 @@ describe('chat interface', () => {
     expect(installedHost.querySelector('.conversation-edge')).toBeNull()
     expect(installedHost.querySelector('.sign-in-page')).not.toBeNull()
   })
-  it('uses one mobile drawer for every workspace and closes selection idempotently without losing the chat draft', async () => {
+  it('puts Agent first in the mobile drawer, removes Memory/New chat, and uses Chat to start a new chat', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)', addEventListener() {}, removeEventListener() {} })))
     Object.defineProperties(HTMLDialogElement.prototype, {
       showModal: { configurable: true, value() { this.open = true } },
       close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
     })
-    vi.spyOn(ChatClient.prototype, 'pendingMemory').mockResolvedValue({ previews: [] })
-    const { host, client } = mountApp()
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) { this.state.enabled = true })
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'; client.state.launchProfile = 'work'
+    const create = vi.spyOn(client, 'newChat').mockResolvedValue()
+    const unmount = cleanup
+    cleanup = () => { unmount(); window.history.replaceState(null, '', '/?view=chat'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
     client.state.draft = 'Keep this draft'
     await nextTick()
     expect(host.querySelector('.app-rail, .more-sheet, .mobile-selector')).toBeNull()
     host.querySelector<HTMLButtonElement>('.mobile-menu')!.click()
     await nextTick()
-    host.querySelector<HTMLButtonElement>('.drawer-destinations [aria-label="Memory"]')!.click()
+    const agentButton = host.querySelector<HTMLButtonElement>('.agent-destination')!
+    expect(agentButton).not.toBeNull()
+    expect(agentButton.compareDocumentPosition(host.querySelector('.drawer-destinations')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(host.querySelector('[aria-label="Memory"], .drawer-new-chat')).toBeNull()
+    host.querySelector<HTMLButtonElement>('.drawer-destinations [aria-label="Results"]')!.click()
     await nextTick()
     const selector = host.querySelector<HTMLButtonElement>('.mobile-menu')!
-    expect(host.querySelector('.conversation-heading h1')?.textContent).toBe('Memory')
+    expect(host.querySelector('.conversation-heading h1')?.textContent).toBe('Results')
     selector.click()
     await nextTick()
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
     expect(sheet.open).toBe(true)
-    expect(sheet.querySelector('[aria-label="Memory sections"]')).not.toBeNull()
-    sheet.querySelector<HTMLButtonElement>('[aria-label="Memory sections"] .session')!.click()
+    expect(sheet.querySelector('[aria-label="Result jobs"]')).not.toBeNull()
+    sheet.querySelector<HTMLButtonElement>('[aria-label="Result jobs"] .session')!.click()
     await nextTick()
     expect(sheet.open).toBe(false)
     sheet.dispatchEvent(new Event('close'))
@@ -433,6 +454,7 @@ describe('chat interface', () => {
     expect(client.state.draft).toBe('Keep this draft')
     expect(client.state.runtime).toBe('runtime')
     expect(client.state.profile).toBe('work')
+    expect(create).toHaveBeenCalledOnce()
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
   })
@@ -446,6 +468,8 @@ describe('chat interface', () => {
     const unmount = cleanup
     cleanup = () => { unmount(); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
     const quota = vi.spyOn(client, 'providerQuota').mockResolvedValue({ windows: [], details: [] })
+    client.state.sessions = [{ id: 'stored', title: 'Saved chat', profile: 'work', pinned: false }]
+    const reopen = vi.spyOn(client, 'open').mockResolvedValue()
     Object.assign(client.state, { draft: 'Retain this', identity: 'Fictional operator', modelProviders: [{ slug: 'test', name: 'Test', models: [] }], provider: 'test', images: [{ id: 'image', name: 'fictional.png', dataUrl: 'data:image/png;base64,aA==', mime: 'image/png' }] })
     await nextTick()
     expect(host.querySelector('.sidebar .notification-control, .sidebar .provider-quota, .sidebar-footer')).toBeNull()
@@ -468,8 +492,10 @@ describe('chat interface', () => {
     await vi.waitFor(() => expect(quota).toHaveBeenCalledExactlyOnceWith('test', 'work'))
     host.querySelector<HTMLButtonElement>('.mobile-menu')!.click()
     await nextTick()
-    host.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!.click()
+    const saved = [...sheet.querySelectorAll<HTMLButtonElement>('.session-row .session')].find(button => button.textContent?.includes('Saved chat'))!
+    saved.click()
     await nextTick()
+    expect(reopen).toHaveBeenCalledWith('stored', 'work')
     expect(client.state.draft).toBe('Retain this')
     expect(client.state.images).toHaveLength(1)
     expect([client.state.selected, client.state.runtime, client.state.profile]).toEqual(['stored', 'runtime', 'work'])
@@ -630,14 +656,14 @@ describe('chat interface', () => {
     expect(host.querySelector('.message.user strong')?.textContent).toBe(text ? 'Image caption' : undefined)
   })
 
-  it('places Results between Chat and Memory, filters from its sidebar, and manages the exact loaded job', async () => {
+  it('places Results between Chat and Jobs, filters from its sidebar, and manages the exact loaded job', async () => {
     vi.spyOn(CronApi.prototype, 'profile').mockResolvedValue('work')
     vi.spyOn(CronApi.prototype, 'jobs').mockResolvedValue([{ id: 'a', name: 'First job' }, { id: 'b', name: 'Exact job' }])
     const runs = vi.spyOn(CronApi.prototype, 'runs').mockImplementation(async (_owner, id) => ({ runs: [{ id: `run-${id}`, started_at: id === 'b' ? 200 : 100, ended_at: 210 }], limit: 20 }))
     vi.spyOn(CronApi.prototype, 'history').mockImplementation(async id => ({ session_id: id, messages: [{ id: 1, role: 'assistant', content: 'Readable result' }], pagination: { offset: 0, returned: 1, limit: 50 } }))
     const { host, client } = mountApp()
     await nextTick()
-    expect([...host.querySelectorAll('.app-rail button')].map(button => button.getAttribute('aria-label'))).toEqual(['Chat', 'Results', 'Memory', 'Cron jobs', 'Settings'])
+    expect([...host.querySelectorAll('.app-rail button')].map(button => button.getAttribute('aria-label'))).toEqual(['Chat', 'Results', 'Cron jobs', 'Settings'])
     host.querySelector<HTMLButtonElement>('[aria-label="Results"]')!.click()
     await vi.waitFor(() => expect(host.textContent).toContain('Readable result'))
     const manageJob = () => [...host.querySelectorAll<HTMLButtonElement>('.result-card footer button')].find(button => button.textContent?.trim() === 'Manage job')!.click()
@@ -753,40 +779,27 @@ describe('chat interface', () => {
     expect(host.querySelector('[aria-label="Pinned"]')).toBeNull()
   })
 
-  it('switches to memory without losing the chat draft and reviews inline changes explicitly', async () => {
-    const pending = vi.spyOn(ChatClient.prototype, 'pendingMemory').mockResolvedValue({ previews: [{ id: 'abcdef01', summary: 'Truncated preview', background: true, targetDetails: '' }] })
+  it('removes the Memory workspace while preserving explicit safe inline memory approvals', async () => {
     const approve = vi.spyOn(ChatClient.prototype, 'approve').mockResolvedValue()
     const { host, client } = mountApp()
     client.state.draft = 'An unsent message'
     client.state.approvals = [{ request_id: 'memory-one', description: 'Save to memory: add to user profile', command: 'I prefer concise answers.\n<img src=x onerror=alert(1)>', choices: ['once', 'deny'] }]
     await nextTick()
-    expect(pending).not.toHaveBeenCalled()
-    expect(host.querySelector('.app-rail .rail-badge')?.textContent).toBe('1')
-    host.querySelector<HTMLButtonElement>('[aria-label="Memory"]')!.click()
-    await vi.waitFor(() => expect(host.querySelector('.memory-preview')?.textContent).toContain('Truncated preview'))
-    expect(pending).toHaveBeenCalledWith('runtime', 'work')
-    expect(host.querySelector('[aria-label="Session history"]')).toBeNull()
-    expect(host.querySelector('[aria-label="Search chats"]')).toBeNull()
-    expect(host.querySelector('[aria-label="New chat"]')).toBeNull()
-    expect(host.querySelector('[aria-label="Memory sections"]')?.textContent).toContain('Pending updates')
-    const memory = host.querySelector('.memory-view')!
+    expect(host.querySelector('[aria-label="Memory"], [aria-label="Memory sections"], .memory-view, .memory-state-view')).toBeNull()
+    const memory = host.querySelector('.transcript .memory-approval')!
     expect(memory.querySelector('.memory-proposal')?.textContent).toContain('I prefer concise answers.')
     expect(memory.querySelector('img')).toBeNull()
-    expect(memory.querySelector('.memory-preview button')).toBeNull()
+
     expect(approve).not.toHaveBeenCalled()
     memory.querySelector<HTMLButtonElement>('.memory-actions .primary')!.click()
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'memory-one' }), 'once')
-    host.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!.click()
-    await nextTick()
     expect(client.state.draft).toBe('An unsent message')
     expect(host.querySelector('[aria-label="Session history"]')).not.toBeNull()
     expect(host.querySelector('[aria-label="Memory sections"]')).toBeNull()
-    expect(host.querySelector<HTMLElement>('.memory-view')?.style.display).toBe('none')
+
   })
 
-  it('routes memory decisions through the original server request and drops stale profile previews', async () => {
-    let resolve!: (value: { previews: [] }) => void
-    const pending = vi.spyOn(ChatClient.prototype, 'pendingMemory').mockImplementationOnce(() => new Promise(done => { resolve = done })).mockResolvedValue({ previews: [{ id: '12345678', summary: 'Personal preview', background: false, targetDetails: '' }] })
+  it('keeps inline memory decisions bound to the original server request without a Memory workspace', async () => {
     const answer = vi.spyOn(ChatClient.prototype, 'answer').mockResolvedValue()
     const approve = vi.spyOn(ChatClient.prototype, 'approve').mockResolvedValue()
     const { host, client } = mountApp()
@@ -794,18 +807,11 @@ describe('chat interface', () => {
     client.state.approvals = [approval]
     client.state.requests = [{ id: 'server-request', method: 'approval', params: { ...approval, session_id: 'runtime' } }]
     await nextTick()
-    host.querySelector<HTMLButtonElement>('[aria-label="Memory"]')!.click()
-    await nextTick()
-    expect(host.querySelectorAll('.memory-view .memory-approval')).toHaveLength(1)
-    host.querySelector<HTMLButtonElement>('.memory-view .memory-actions button')!.click()
+    expect(host.querySelectorAll('.transcript .memory-approval')).toHaveLength(1)
+    host.querySelector<HTMLButtonElement>('.transcript .memory-approval .memory-actions button')!.click()
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'server-request' }), { choice: 'deny' })
     expect(approve).not.toHaveBeenCalled()
-    client.state.profile = 'personal'
-    await vi.waitFor(() => expect(host.querySelector('.memory-preview')?.textContent).toContain('Personal preview'))
-    expect(pending).toHaveBeenLastCalledWith('runtime', 'personal')
-    resolve({ previews: [] })
-    await nextTick()
-    expect(host.querySelector('.memory-preview')?.textContent).toContain('Personal preview')
+
   })
 
   it('shows one command approval card for both transports and waits for an explicit decision', async () => {

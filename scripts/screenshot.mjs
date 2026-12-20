@@ -37,13 +37,9 @@ let liveSocket
 let changelogFinished = false
 const memoryAnswers = []
 const commandDecisions = []
-const memoryReads = []
-const memoryMutations = []
 const imageUploads = []
 const imagePrompts = []
 const steers = []
-let editedMemory = ''
-let memoryDeleted = false
 let resultsFixture = false
 const resultHistoryReads = []
 const resultJobs = [cronJob,
@@ -86,6 +82,7 @@ try {
     const url = new URL(route.request().url())
     let result
     if (url.pathname === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://hermes.example.com' }
+    else if (url.pathname === '/api/agora/push') result = { configured: false }
     else if (url.pathname === '/api/cron/jobs') result = resultsFixture ? resultJobs : [cronJob]
     else if (resultsFixture && /^\/api\/cron\/jobs\/[^/]+\/runs$/.test(url.pathname)) result = { runs: resultRuns[url.pathname.split('/')[4]], limit: Number(url.searchParams.get('limit')) }
     else if (resultsFixture && /^\/api\/sessions\/cron-[^/]+\/messages$/.test(url.pathname)) {
@@ -98,16 +95,6 @@ try {
     else if (url.pathname === '/api/cron/jobs/briefing/pause') { cronJob.enabled = false; result = cronJob }
     else if (url.pathname === '/api/cron/jobs/briefing' && route.request().method() === 'PUT') { Object.assign(cronJob, route.request().postDataJSON().updates); result = cronJob }
     else if (url.pathname === '/api/profiles/active') result = { active: 'other', current: 'default' }
-    else if (url.pathname === '/api/memory') result = { active: '', builtin_files: { memory: 840, user: 215 }, providers: [{ name: 'honcho', description: 'External memory provider', status: 'not_configured', available: true, configured: false }] }
-    else if (url.pathname === '/api/learning/graph') result = { nodes: [{ id: 'memory:memory:0:abcdef', kind: 'memory', memorySource: 'memory', label: 'Project release process' }, { id: 'memory:profile:1:123abc', kind: 'memory', memorySource: 'profile', label: 'Communication preferences' }], memory: [{ source: 'memory', fingerprint: 'abcdef', body: 'Run the project checks before publishing a release.' }, { source: 'profile', fingerprint: '123abc', body: 'Prefers concise answers and clear verification results.' }] }
-    else if (url.pathname === '/api/learning/node' && route.request().method() !== 'GET') {
-      const value = route.request().postDataJSON()
-      memoryMutations.push({ method: route.request().method(), ...value })
-      if (route.request().method() === 'PUT') editedMemory = value.content
-      else memoryDeleted = true
-      result = { ok: true }
-    }
-    else if (url.pathname === '/api/learning/node') { memoryReads.push(url.searchParams.get('id')); result = { ok: true, kind: 'memory', id: url.searchParams.get('id'), content: editedMemory || 'Run the project checks before publishing a release.\n\nRecord the result of each check, then verify login and a chat against the real Hermes server.' } }
     else if (url.pathname === '/api/fs/read-data-url') result = { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ5sAAAAASUVORK5CYII=' }
     else if (url.pathname === '/api/status') result = { auth_required: true }
     else if (url.pathname === '/api/auth/me') result = { display_name: 'Demo operator' }
@@ -118,15 +105,7 @@ try {
     else if (/^\/api\/sessions\/[^/]+$/.test(url.pathname) && route.request().method() === 'GET') result = sessions.find(session => session.id === url.pathname.split('/').at(-1))
     else if (url.pathname === '/api/auth/ws-ticket') result = { ticket: 'demo-ticket' }
     else throw new Error(`Unmocked screenshot API: ${url.pathname}`)
-    if (url.pathname === '/api/learning/graph' && (editedMemory || memoryDeleted)) {
-      if (memoryDeleted) {
-        result.nodes = result.nodes.filter(node => node.memorySource !== 'memory')
-        result.memory = result.memory.filter(card => card.source !== 'memory')
-      } else {
-        result.nodes[0] = { ...result.nodes[0], label: editedMemory }
-        result.memory[0] = { ...result.memory[0], body: editedMemory }
-      }
-    }
+
     await route.fulfill({ json: result })
   })
   await page.routeWebSocket('**/api/ws', socket => {
@@ -142,11 +121,9 @@ try {
       else if (request.method === 'session.steer') { steers.push(request.params); result = { status: 'queued', text: request.params.text } }
       else if (request.method === 'prompt.submit') { imagePrompts.push(request.params); result = { status: 'streaming' } }
       else if (request.method === 'slash.exec') result = { output: 'Available commands:\n/help — Show available commands\n/context — Show context usage' }
-      else if (request.method === 'command.dispatch') result = { type: 'exec', output: 'Pending memory writes (1):\n  abcdef01 [auto]  add to memory: Prefers concise release notes…\n\nApply: /memory approve <id>   Reject: /memory reject <id>' }
       else if (request.method === 'approval.respond') { commandDecisions.push(request.params); result = { resolved: 1 } }
       else if (request.method === 'request.answer') { memoryAnswers.push(request.params.result); result = { status: 'ok' } }
-      else if (request.method === 'profiles.describe') result = { name: request.params.name, description: 'Personal Hermes profile', soul: '# Hermes\n\nBe direct and practical. Explain choices when they matter.\n\nKeep replies concise, and use tools to verify uncertain details.' }
-      else if (request.method === 'config.get') result = request.params.key === 'personality' ? { value: 'none' } : request.params.key === 'prompt' ? { prompt: 'Ask before publishing changes or sending messages to other people.' } : { value: 'medium' }
+      else if (request.method === 'config.get') result = { value: 'medium' }
       else if (request.method === 'session.active_list') result = { sessions: [{ id: 'runtime-interface', session_key: 'interface', status: 'working' }] }
       else if (request.method === 'session.resume') { const id = request.params.session_id; result = { session_id: `runtime-${id}`, stored_session_id: id, info: { title: sessions.find(session => session.id === id)?.title, profile_name: 'default', running: false } } }
       else if (request.method === 'approval.pending') result = { approvals: [] }
@@ -171,7 +148,7 @@ try {
     assert.match(response.headers()['content-type'], /^image\//, `Icon URL did not serve an image: ${url}`)
   }
   await page.getByRole('heading', { name: 'Release checklist', exact: true }).waitFor()
-  await page.getByText('Review the changelog and check that the release notes cover the recent changes.', { exact: true }).waitFor()
+  await page.getByText('Review the changelog and check that the release notes cover the recent changes.', { exact: true }).waitFor({ state: 'attached' })
   await page.locator('textarea:not([disabled])').waitFor()
   await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
   const composer = page.locator('textarea')
@@ -203,14 +180,22 @@ try {
   await composer.blur()
   await page.evaluate(() => document.fonts.ready)
   if (errors.length) throw new Error(errors.join('\n'))
-  await page.getByRole('button', { name: 'Provider quota' }).click()
+  const output = resolve(process.env.AGORA_EVIDENCE_DIR || 'docs/screenshots')
+  await mkdir(output, { recursive: true })
+  assert.equal(await page.locator('[aria-label="Memory"], [aria-label="Memory sections"], .memory-view, .memory-state-view').count(), 0)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: /Provider quota/ }).click()
   await page.getByText('76% left', { exact: true }).waitFor()
   await page.getByRole('combobox', { name: 'Quota provider' }).selectOption('anthropic')
   await page.getByText('60% left', { exact: true }).waitFor()
   await page.getByRole('combobox', { name: 'Quota provider' }).selectOption('openai-codex')
   await page.getByText('76% left', { exact: true }).waitFor()
-  const output = resolve('docs/screenshots')
-  await mkdir(output, { recursive: true })
+  await page.screenshot({ path: `${output}/settings-light.png` })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.screenshot({ path: `${output}/settings-dark.png` })
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await composer.waitFor()
+  await page.emulateMedia({ colorScheme: 'light' })
   await page.screenshot({ path: `${output}/chat-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.screenshot({ path: `${output}/chat-dark.png` })
@@ -250,11 +235,12 @@ try {
   await compression.waitFor()
   assert.equal(await compression.innerText(), 'Compressing context…')
   assert.equal(await compression.locator('.session-indicator').count(), 1)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   const compressionTop = await compression.evaluate(element => element.getBoundingClientRect().top)
   await page.locator('.transcript').evaluate(element => { element.scrollTop = 0 })
   assert.equal(await compression.evaluate(element => element.getBoundingClientRect().top), compressionTop, 'Compression status must stay pinned while scrolling.')
   await page.emulateMedia({ colorScheme: 'dark' })
-  await page.screenshot({ path: '/tmp/agora-compression-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/compression-mobile-dark.png` })
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'status.update', session_id: 'runtime-release', payload: { kind: 'compacted', text: 'Context compaction complete' } } }))
   await compression.waitFor({ state: 'detached' })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -272,28 +258,27 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
   await page.setViewportSize({ width: 1280, height: 960 })
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', id: 'memory-review', method: 'approval', params: { request_id: 'memory-one', session_id: 'runtime-release', description: 'Save to memory: add to user profile', command: 'Prefers concise release notes, with the changes and verification results listed separately.', choices: ['once', 'deny'] } }))
-  await page.locator('.app-rail .rail-badge').waitFor()
-  await page.getByRole('button', { name: 'Memory', exact: true }).click()
-  const memoryView = page.getByRole('region', { name: 'Memory review', exact: true })
-  await memoryView.getByText('Preview only', { exact: true }).waitFor()
+  const memoryView = page.getByRole('region', { name: 'Memory update approval', exact: true })
+  await memoryView.waitFor()
   await memoryView.getByText('Prefers concise release notes, with the changes and verification results listed separately.', { exact: true }).waitFor()
-  assert.equal(memoryAnswers.length, 0, 'Opening memory must never approve a write.')
-  await page.screenshot({ path: '/tmp/agora-memory-dark.png' })
+  assert.equal(memoryAnswers.length, 0, 'Showing an inline memory approval must never answer it.')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.screenshot({ path: `${output}/memory-approval-dark.png` })
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.screenshot({ path: '/tmp/agora-memory-light.png' })
+  await page.screenshot({ path: `${output}/memory-approval-light.png` })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await page.screenshot({ path: '/tmp/agora-memory-mobile.png' })
-  assert.ok(await memoryView.evaluate(element => element.scrollWidth <= element.clientWidth), 'Memory review must fit on mobile.')
+  await page.screenshot({ path: `${output}/memory-approval-mobile-light.png` })
+  assert.ok(await memoryView.evaluate(element => element.scrollWidth <= element.clientWidth), 'Inline memory approval must fit on mobile.')
   await memoryView.getByRole('button', { name: 'Reject', exact: true }).click()
-  await page.locator('.app-rail .rail-badge').waitFor({ state: 'detached' })
+  await memoryView.waitFor({ state: 'detached' })
   assert.deepEqual(memoryAnswers, [{ choice: 'deny' }])
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
   await composer.waitFor({ state: 'visible' })
   await page.setViewportSize({ width: 1280, height: 960 })
   await composer.fill('/')
   await page.getByRole('option', { name: '/help Show available commands' }).waitFor()
-  await page.screenshot({ path: '/tmp/agora-commands-light.png' })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.screenshot({ path: `${output}/commands-light.png` })
   await page.keyboard.press('Enter')
   assert.equal(await composer.inputValue(), '/help ')
   await page.keyboard.press('Enter')
@@ -304,7 +289,7 @@ try {
   await page.getByRole('option', { name: '/context Show context usage' }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await page.screenshot({ path: '/tmp/agora-commands-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/commands-mobile-dark.png` })
   assert.ok(await page.locator('.slash-picker').evaluate(element => {
     const bounds = element.getBoundingClientRect()
     return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0
@@ -315,7 +300,7 @@ try {
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', id: 'command-review', method: 'approval', params: { request_id: 'command-one', session_id: 'runtime-release', description: 'Remove generated build output before rebuilding.', command: 'rm -rf dist\n npm run build', choices: ['once', 'session', 'always', 'deny'] } }))
   const commandCard = page.getByRole('region', { name: 'Command approval', exact: true })
   await commandCard.waitFor()
-  await page.screenshot({ path: '/tmp/agora-command-approval-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/command-approval-mobile-dark.png` })
   assert.deepEqual(memoryAnswers, [{ choice: 'deny' }], 'Showing a command approval must never answer it.')
   assert.ok(await commandCard.evaluate(element => element.scrollWidth <= element.clientWidth), 'Command approval must fit on mobile.')
   await commandCard.getByRole('button', { name: 'Allow once', exact: true }).click()
@@ -325,7 +310,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' })
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'approval.request', session_id: 'runtime-release', payload: { request_id: 'command-two', command: 'rm -rf dist', description: 'Remove generated build output.', choices: ['once', 'deny'] } } }))
   await commandCard.waitFor()
-  await page.screenshot({ path: '/tmp/agora-command-approval-light.png' })
+  await page.screenshot({ path: `${output}/command-approval-light.png` })
   assert.deepEqual(commandDecisions, [])
   await commandCard.getByRole('button', { name: 'Reject', exact: true }).click()
   await commandCard.waitFor({ state: 'detached' })
@@ -333,73 +318,28 @@ try {
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.start', session_id: 'runtime-release', payload: {} } }))
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'reasoning.delta', session_id: 'runtime-release', payload: { text: 'Review the release steps' } } }))
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'reasoning.delta', session_id: 'runtime-release', payload: { text: ' before publishing. <script>Plain text only</script>' } } }))
-  const thinking = page.locator('.thinking-trace').last()
-  await thinking.locator('.session-indicator').waitFor()
-  assert.equal(await thinking.evaluate(element => element.open), false, 'Thinking traces must start collapsed.')
-  await thinking.locator('summary').click()
+  const thinking = page.locator('.turn-activity').last()
+  await thinking.locator(':scope > summary [role="status"]').waitFor()
+  assert.equal(await thinking.evaluate(element => element.open), false, 'Activity must start collapsed.')
+  await thinking.locator(':scope > summary').click()
+  await thinking.locator('.activity-entry > summary').filter({ hasText: 'Reasoning' }).click()
   await thinking.getByText('Review the release steps before publishing. <script>Plain text only</script>', { exact: true }).waitFor()
   assert.equal(await thinking.locator('script').count(), 0)
-  await page.screenshot({ path: '/tmp/agora-thinking-light.png' })
+  await page.screenshot({ path: `${output}/activity-light.png` })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await thinking.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: '/tmp/agora-thinking-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/activity-mobile-dark.png` })
   assert.ok(await thinking.evaluate(element => element.scrollWidth <= element.clientWidth), 'Thinking traces must fit on mobile.')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 'runtime-release', payload: { text: 'Ready for review.' } } }))
-  await thinking.locator('.session-indicator').waitFor({ state: 'detached' })
+  await page.getByText('Ready for review.', { exact: true }).waitFor()
   assert.equal(await thinking.evaluate(element => element.open), true, 'Reply streaming must not collapse a trace the user opened.')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-release', payload: {} } }))
   await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
-  assert.ok(await page.locator('.thinking-trace').count() >= 2, 'Live traces must survive completion recovery when history omits them.')
+  assert.ok(await page.locator('.activity-reasoning').count() >= 2, 'Live reasoning must survive completion recovery when history omits it.')
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.getByRole('button', { name: 'Memory', exact: true }).click()
-  const memoryNavigation = page.getByRole('navigation', { name: 'Memory sections', exact: true })
-  await memoryNavigation.getByRole('button', { name: 'Saved memory', exact: true }).click()
-  const savedMemory = page.getByRole('region', { name: 'Saved memory', exact: true })
-  await savedMemory.getByText('Project release process', { exact: true }).waitFor()
-  assert.deepEqual(memoryReads, [], 'Full memory entries must load only on explicit request.')
-  await savedMemory.getByRole('button', { name: 'Read full entry' }).click()
-  await savedMemory.getByText('Record the result of each check, then verify login and a chat against the real Hermes server.', { exact: false }).waitFor()
-  assert.deepEqual(memoryReads, ['memory:memory:0:abcdef'])
-  await page.screenshot({ path: '/tmp/agora-saved-memory-light.png' })
-  await savedMemory.getByRole('button', { name: 'Edit', exact: true }).click()
-  await savedMemory.getByRole('textbox', { name: 'Memory text' }).fill('Verify login and chat before each release.')
-  await page.screenshot({ path: '/tmp/agora-memory-edit-light.png' })
-  await savedMemory.getByRole('button', { name: 'Save changes', exact: true }).click()
-  await savedMemory.getByText('Memory updated.', { exact: true }).waitFor()
-  assert.deepEqual(memoryMutations, [{ method: 'PUT', id: 'memory:memory:0:abcdef', profile: 'default', content: 'Verify login and chat before each release.' }])
-  await savedMemory.getByRole('button', { name: 'Read full entry' }).click()
-  await savedMemory.getByRole('button', { name: 'Delete', exact: true }).click()
-  await savedMemory.getByText('Delete this memory from saved memory?', { exact: true }).waitFor()
-  assert.equal(memoryMutations.length, 1, 'Opening deletion must not delete an entry.')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.screenshot({ path: '/tmp/agora-memory-delete-mobile-dark.png' })
-  assert.ok(await savedMemory.evaluate(element => element.scrollWidth <= element.clientWidth), 'Memory controls must fit on mobile.')
-  await savedMemory.getByRole('button', { name: 'Delete memory', exact: true }).click()
-  await savedMemory.getByText('Memory deleted.', { exact: true }).waitFor()
-  await savedMemory.getByText('Hermes returned no saved entries.', { exact: true }).waitFor()
-  assert.deepEqual(memoryMutations.at(-1), { method: 'DELETE', id: 'memory:memory:0:abcdef', profile: 'default' })
-  await page.emulateMedia({ colorScheme: 'light' })
-  await page.setViewportSize({ width: 1280, height: 960 })
-  await memoryNavigation.getByRole('button', { name: 'User profile', exact: true }).click()
-  await page.getByRole('region', { name: 'User profile', exact: true }).getByText('Communication preferences', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('region', { name: 'User profile', exact: true }).getByText('Project release process', { exact: true }).count(), 0)
-  await memoryNavigation.getByRole('button', { name: 'Memory providers', exact: true }).click()
-  await page.getByRole('region', { name: 'Memory providers', exact: true }).getByText('Built-in memory', { exact: true }).waitFor()
-  await memoryNavigation.getByRole('button', { name: 'Soul & instructions', exact: true }).click()
-  const soulView = page.getByRole('region', { name: 'Soul & instructions', exact: true })
-  await soulView.getByText('Be direct and practical. Explain choices when they matter.', { exact: false }).waitFor()
-  await page.screenshot({ path: '/tmp/agora-soul-light.png' })
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await page.screenshot({ path: '/tmp/agora-soul-mobile-dark.png' })
-  assert.ok(await soulView.evaluate(element => element.scrollWidth <= element.clientWidth), 'Soul inspection must fit on mobile.')
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
-  await page.setViewportSize({ width: 1280, height: 960 })
-  await page.emulateMedia({ colorScheme: 'light' })
+
   const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ5sAAAAASUVORK5CYII=', 'base64')
   const uploadInput = page.getByLabel('Choose images')
   await uploadInput.setInputFiles({ name: 'screenshot.png', mimeType: 'image/png', buffer: imageBytes })
@@ -410,10 +350,10 @@ try {
   await uploadInput.setInputFiles({ name: 'screenshot.png', mimeType: 'image/png', buffer: imageBytes })
   await page.locator('.attachment-preview img').waitFor()
   await composer.fill('What is in this image?')
-  await page.screenshot({ path: '/tmp/agora-image-attachment-light.png' })
+  await page.screenshot({ path: `${output}/image-attachment-light.png` })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark' })
-  await page.screenshot({ path: '/tmp/agora-image-attachment-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/image-attachment-mobile-dark.png` })
   await page.getByRole('button', { name: 'Send ↑', exact: true }).click()
   await page.locator('.user-images img').waitFor()
   assert.equal(imageUploads.length, 1)
@@ -429,7 +369,7 @@ try {
   assert.ok((await recoveredBubble.innerText()).includes('What is in this image?'))
   assert.ok(!(await recoveredBubble.innerText()).includes('@image:'))
   assert.ok(!(await recoveredBubble.innerText()).includes('[screenshot]'))
-  await page.screenshot({ path: '/tmp/agora-recovered-image-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/recovered-image-mobile-dark.png` })
   const thumbnail = page.locator('.user-images img').last()
   await thumbnail.click()
   const imageViewer = page.getByRole('dialog', { name: 'Enlarged image' })
@@ -451,7 +391,7 @@ try {
     const bounds = element.getBoundingClientRect()
     return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
   }), 'Image viewer must fit the mobile viewport.')
-  await page.screenshot({ path: '/tmp/agora-image-viewer-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/image-viewer-mobile-dark.png` })
   await page.keyboard.press('Escape')
   await imageViewer.waitFor({ state: 'detached' })
   assert.ok(await thumbnail.evaluate(element => element === document.activeElement), 'Closing the viewer must restore focus to the thumbnail.')
@@ -467,7 +407,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' })
   await thumbnail.press('Space')
   await imageViewer.waitFor()
-  await page.screenshot({ path: '/tmp/agora-image-viewer-light.png' })
+  await page.screenshot({ path: `${output}/image-viewer-light.png` })
   await imageViewer.getByRole('button', { name: 'Close image' }).click()
   await imageViewer.waitFor({ state: 'detached' })
 
@@ -480,7 +420,7 @@ try {
   const runDialog = page.getByRole('dialog', { name: 'Run chat' })
   assert.ok(await runDialog.getByRole('button', { name: 'Close', exact: true }).evaluate(element => element === document.activeElement), 'Run dialog should receive focus immediately.')
   assert.ok(await runDialog.evaluate(element => { const bounds = element.getBoundingClientRect(); return bounds.top >= 0 && bounds.bottom <= innerHeight }), 'Run chat must be immediately visible.')
-  await page.screenshot({ path: '/tmp/agora-cron-light.png' })
+  await page.screenshot({ path: `${output}/cron-light.png` })
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   assert.ok(await page.getByRole('button', { name: 'View chat' }).evaluate(element => element === document.activeElement), 'Closing must return focus to the run.')
   await page.getByRole('button', { name: 'View chat' }).click()
@@ -507,11 +447,11 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('heading', { name: 'Morning briefing', exact: true }).waitFor()
   assert.ok(await page.locator('.cron-view').evaluate(element => element.scrollWidth <= element.clientWidth), 'Cron view must fit a mobile viewport.')
-  await page.screenshot({ path: '/tmp/agora-cron-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/cron-mobile-dark.png` })
   await page.getByRole('button', { name: 'View chat' }).click()
   await runDialog.waitFor()
   assert.ok(await runDialog.evaluate(element => { const bounds = element.getBoundingClientRect(); return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight }), 'Run dialog must fit mobile.')
-  await page.screenshot({ path: '/tmp/agora-cron-run-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/cron-run-mobile-dark.png` })
   await runDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -549,14 +489,14 @@ try {
   await page.locator('.thinking-trace .thinking-icon').waitFor()
   await page.locator('.tool-group .tool-icon').first().waitFor()
   await page.locator('.header-actions .conversation-pin:not([disabled])').waitFor()
-  await page.screenshot({ path: '/tmp/agora-pinned-light.png' })
+  await page.screenshot({ path: `${output}/pinned-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Open navigation' }).click()
   await pinnedSection.locator('.session-row').hover()
   await pinnedSection.getByRole('button', { name: 'Unpin chat' }).click()
   await pinnedSection.waitFor({ state: 'detached' })
-  await page.screenshot({ path: '/tmp/agora-pins-mobile-dark.png' })
+  await page.screenshot({ path: `${output}/pins-mobile-dark.png` })
 
   await page.getByRole('button', { name: 'Close navigation', exact: true }).click()
   await page.setViewportSize({ width: 1280, height: 960 })
@@ -574,7 +514,7 @@ try {
   await page.getByRole('button', { name: 'Disable response notifications' }).waitFor()
   assert.equal(await page.evaluate(() => window.notificationPermissionRequests), 1)
   await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }))
-  await page.getByRole('button', { name: 'Memory', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
   await page.waitForFunction(() => window.notificationCalls.length === 1)
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
@@ -595,7 +535,7 @@ try {
   assert.equal(await composer.inputValue(), '')
   assert.ok(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), 'Stop must remain available after steering.')
   await page.getByText('Check the logs first', { exact: true }).waitFor()
-  await page.screenshot({ path: '/tmp/agora-steer-dark.png' })
+  await page.screenshot({ path: `${output}/steer-dark.png` })
   await page.getByRole('button', { name: 'Disable response notifications' }).click()
   await page.getByRole('button', { name: 'Enable response notifications' }).waitFor()
   await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true }))
@@ -608,7 +548,7 @@ try {
   assert.equal(await page.getByText('Sent from another interface.', { exact: true }).count(), 1)
   const incomingTurns = await page.locator('.message').evaluateAll(turns => turns.map(turn => turn.textContent))
   assert.ok(incomingTurns.findIndex(text => text.includes('Sent from another interface.')) < incomingTurns.findIndex(text => text.includes('Received your message.')), 'Incoming prompts must precede the live response.')
-  await page.screenshot({ path: '/tmp/agora-incoming-message-dark.png' })
+  await page.screenshot({ path: `${output}/incoming-message-dark.png` })
 
   const touchSession = await page.context().newCDPSession(page)
   await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
@@ -622,7 +562,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
   resultsFixture = true
-  assert.deepEqual(await page.locator('.app-rail button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Chat', 'Results', 'Memory', 'Cron jobs'])
+  assert.deepEqual(await page.locator('.app-rail button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Chat', 'Results', 'Cron jobs', 'Settings'])
   await page.getByRole('button', { name: 'Results', exact: true }).click()
   const resultsView = page.getByRole('region', { name: 'Results', exact: true })
   const resultNavigation = page.getByRole('navigation', { name: 'Result jobs', exact: true })
@@ -698,7 +638,7 @@ try {
   })), 'Result actions must remain inside the narrow viewport.')
   if (errors.length) throw new Error(errors.join('\n'))
   console.info('Results fixture navigation, output, status, preview, details, paging, management and mobile checks passed.')
-  console.info('Saved chat and Results desktop/mobile screenshots in docs/screenshots (sample data).')
+  console.info(`Saved fixture screenshots in ${output} (sample data).`)
 } finally {
   await browser?.close()
   await server.close()

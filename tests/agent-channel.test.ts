@@ -7,6 +7,161 @@ import { deferred } from './helpers/deferred'
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
 const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, ask: 'Original first ask', rootKey: 'row-1', title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
 const snapshot = (entries: unknown[] = [summary()], extra = {}) => ({ scope, principal: 'alice', profile: 'work', entries, hasMore: false, summaryCache: true, summaryPending: false, ...extra })
+it('excludes the live prepared root and recovery without guessing ordinary untitled chat ownership', async () => {
+  const { channel, state } = fixture()
+  await channel.enable()
+  state.root!.state.selected = 'prepared'
+  expect(channel.isMember({ id: 'prepared', profile: 'work' })).toBe(true)
+  expect(channel.isMember({ id: 'prepared', profile: 'other' })).toBe(false)
+  expect(channel.isMember({ id: 'ordinary', profile: 'work' })).toBe(false)
+  const old = state.root!
+  state.recovery = old; state.root = undefined
+  expect(channel.isMember({ id: 'prepared', profile: 'work' })).toBe(true)
+  old.state.principal = 'bob'
+  expect(channel.isMember({ id: 'prepared', profile: 'work' })).toBe(false)
+  expect(state.entries).toEqual([])
+})
+
+it('recovers prepared membership on a second client through bounded lookups without adding feed entries', async () => {
+  const { channel, state, api } = fixture()
+  await channel.enable()
+  const rows = Array.from({ length: 83 }, (_, index) => ({ id: `row-${index}`, profile: 'work', title: '', source: 'desktop' }))
+  vi.mocked(api.request).mockClear().mockImplementation(async path => {
+    const ids = new URL(path, 'https://agora.test').searchParams.getAll('id')
+    return snapshot([], { preparedIds: ids.filter(id => Number(id.slice(4)) % 2 === 0) })
+  })
+  await channel.syncMembership(rows)
+  expect(api.request).toHaveBeenCalledTimes(3)
+  expect(rows.filter(row => channel.isMember(row))).toHaveLength(42)
+  expect(channel.isMember(rows[1]!)).toBe(false)
+  expect(state.entries).toEqual([])
+  channel.scope('https://hermes.test', 'bob', 'work')
+  expect(state.memberIds.size).toBe(0)
+})
+
+it('registers model-prepared roots durably before any prompt and prepares replacement roots without phantom asks', async () => {
+  const { channel, state, api } = fixture(client => {
+    vi.mocked(client.chooseModel).mockImplementation(async choice => {
+      client.onModelRequested(choice)
+      await client.newChat()
+      client.state.model = choice.model; client.state.provider = choice.provider
+      await client.onModelApplied(choice)
+    })
+    vi.mocked(client.newChat).mockImplementation(async () => {
+      client.state.selected = `prepared-${serial++}`; client.state.runtime = `runtime-${serial}`
+      await client.onSessionPrepared()
+    })
+  })
+  let serial = 1
+  const prepared = new Set<string>()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    if (body?.action === 'prepare') { prepared.add(body.id); return { scope, principal: 'alice', profile: 'work', id: body.id, prepared: true } }
+    if (body?.action === 'model') return { scope, principal: 'alice', profile: 'work', modelPreference: { model: body.model, provider: body.provider } }
+    if (body?.id) return { scope, principal: 'alice', profile: 'work', entry: { id: body.id, order: 1, created: 1 } }
+    return snapshot([], { preparedSessions: true, modelPreference: { model: 'second', provider: 'configured' } })
+  })
+  await channel.enable()
+  expect([...prepared]).toEqual(['prepared-1'])
+  expect(state.entries).toEqual([])
+  expect(state.root!.send).not.toHaveBeenCalled()
+  state.root!.state.draft = 'First real ask'
+  await channel.launch()
+  expect([...prepared]).toEqual(['prepared-1', 'prepared-2'])
+  expect(state.entries.map(entry => entry.id)).toEqual(['prepared-1'])
+  expect(channel.isMember({ id: 'prepared-2', profile: 'work' })).toBe(true)
+})
+
+it.each(['accepted', 'unknown', 'rejected'] as const)('retains explicit prepared ownership after %s prompt settlement without inventing a feed entry or resending', async outcome => {
+  const { channel, state, api } = fixture()
+  let stored = false
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    if (body?.action === 'prepare') return { scope, principal: 'alice', profile: 'work', id: body.id, prepared: stored }
+    if (body?.id) throw new Error('Mapping unavailable')
+    return snapshot([], { preparedSessions: true })
+  })
+  await channel.enable()
+  const root = state.root!
+  vi.mocked(root.send).mockImplementation(async () => { stored = true; root.state.submission = outcome; root.state.uncertain = outcome === 'unknown' })
+  root.state.draft = 'Ask once'
+  await channel.launch()
+  expect(state.recoveryKind).toBe(outcome === 'accepted' ? 'mapping' : outcome === 'unknown' ? 'unknown' : 'unsent')
+  expect(state.entries).toEqual([])
+  expect(state.memberIds.has(root.state.selected)).toBe(true)
+  expect(channel.isMember({ id: root.state.selected, profile: 'work' })).toBe(true)
+  await channel.launch(); await channel.recoverMapping()
+  expect(root.send).toHaveBeenCalledOnce()
+})
+
+it('retries failed prepared registration from membership refresh without sending a prompt', async () => {
+  const { channel, state, api } = fixture()
+  let failing = true
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    if (body?.action === 'prepare') {
+      if (failing) throw new Error('Storage unavailable')
+      return { scope, principal: 'alice', profile: 'work', id: body.id, prepared: true }
+    }
+    return snapshot([], { preparedSessions: true })
+  })
+  await channel.enable()
+  const root = state.root!
+  root.state.selected = 'prepared'; root.state.runtime = 'runtime-prepared'
+  await root.onSessionPrepared()
+  expect(state.membershipError).toMatch(/not saved/i)
+  expect(channel.isMember({ id: 'prepared', profile: 'work' })).toBe(true)
+  failing = false
+  await channel.syncMembership([{ id: 'prepared', profile: 'work' }])
+  expect(state.memberIds.has('prepared')).toBe(true)
+  expect(state.membershipError).toBe('')
+  expect(root.send).not.toHaveBeenCalled()
+  expect(state.entries).toEqual([])
+})
+
+it('retains failed prepared provenance across unsent root replacement and retries only metadata', async () => {
+  const { channel, state, api } = fixture()
+  let failing = true
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    if (body?.action === 'prepare') {
+      if (failing) throw new Error('Storage unavailable')
+      return { scope, principal: 'alice', profile: 'work', id: body.id, prepared: true }
+    }
+    return snapshot([], { preparedSessions: true })
+  })
+  await channel.enable()
+  const old = state.root!
+  old.state.draft = 'Retain this draft'
+  await channel.launch()
+  const id = old.state.selected
+  expect(state.recoveryKind).toBe('unsent')
+  expect(old.send).not.toHaveBeenCalled()
+  await channel.resumeDraft()
+  expect(state.root).not.toBe(old)
+  expect(channel.isMember({ id, profile: 'work' })).toBe(true)
+  failing = false
+  await channel.syncMembership([{ id, profile: 'work' }])
+  expect(state.memberIds.has(id)).toBe(true)
+  expect(old.send).not.toHaveBeenCalled()
+  expect(state.root!.send).not.toHaveBeenCalled()
+})
+
+it('does not send after prepared verification outlives the root client owner', async () => {
+  const { channel, state, api } = fixture()
+  const pending = deferred<unknown>()
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST' ? pending.promise : snapshot([], { preparedSessions: true }))
+  await channel.enable()
+  const root = state.root!
+  root.state.draft = 'Do not cross owners'
+  const launch = channel.launch()
+  await vi.waitFor(() => expect(vi.mocked(api.request).mock.calls.some(([, options]) => options?.body && JSON.parse(String(options.body)).action === 'prepare')).toBe(true))
+  root.state.principal = 'bob'
+  pending.resolve({ scope, principal: 'alice', profile: 'work', id: root.state.selected, prepared: true })
+  await launch
+  expect(root.send).not.toHaveBeenCalled()
+})
+
 it('consumes persisted warm metadata without transcript reads and uses exact cached counts for partial threads', async () => {
   const { channel, state, api } = fixture()
   vi.mocked(api.request).mockResolvedValue(snapshot())

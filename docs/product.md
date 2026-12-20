@@ -29,10 +29,11 @@ desktop packaging is deferred.
   with authenticated, profile-scoped downloads; code examples stay literal.
 - Text composer with send and stop controls. Keep an unsent draft during a
   temporary disconnect; show sending, running, reconnecting, and failed states.
-- Memory workspace with pending-update review, inspection and explicit editing/deletion
-  of saved notes and user-profile entries, and read-only soul/instructions and
-  memory-provider status exposed by Hermes.
-- Results workspace between Chats and Memory with All results selected initially.
+- Inline memory approval cards show the proposed change and explicit save/reject
+  controls in the owning conversation. No separate Memory workspace, saved-memory
+  editor or staged-write preview browser; Hermes memory remains enabled and
+  requests are never answered automatically.
+- Results workspace with All results selected initially.
   Individual sidebar jobs filter a chronological output feed; no duplicate job
   dropdown. Render actual assistant output with safe Markdown, not run titles.
   Group visible runs by their local calendar day, with dated Today/Yesterday
@@ -81,14 +82,15 @@ desktop packaging is deferred.
 - Responsive layout, keyboard-accessible controls, visible focus, and sensible
   scrolling that does not drag a reader away from older messages.
   On mobile, one native full-height left drawer replaces all bottom tabs and
-  More. A compact top-left menu opens it from every workspace. It contains New
-  chat, the existing search/history/pins and activity indicators, Chat, Results,
-  Memory and Jobs; Settings, the Hermes identity and sign out form its footer.
-  Workspace-specific result jobs (including All results), Memory sections and
+  More. A compact top-left menu opens it from every workspace. Agent comes first
+  when available, followed by Chat, Results and Jobs. Chat starts a new conversation
+  without a duplicate New chat button; search/history/pins and activity indicators
+  retain access to existing chats. Settings, the Hermes identity and sign out form
+  its footer. Workspace-specific result jobs (including All results) and
   scheduled jobs use the same drawer, not duplicate selectors in the main body.
   Selection, Escape and backdrop close it idempotently and restore focus.
   Settings remains the workspace for per-device notifications and collapsed,
-  on-demand quota. Desktop retains its permanent rail/sidebar and bottom Settings
+  on-demand quota. Desktop retains its New chat control, permanent rail/sidebar and bottom Settings
   cog. Chat drafts, attachments and runtime/profile state remain owned by the
   existing controllers. The composer uses the available viewport and safe area,
   with no tab reservation. The existing experimental swipe and button fallback

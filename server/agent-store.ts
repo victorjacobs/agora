@@ -51,6 +51,10 @@ export class AgentStore {
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
         stored_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(owner, profile, stored_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS agent_prepared_sessions (
+        owner TEXT NOT NULL, profile TEXT NOT NULL, stored_id TEXT NOT NULL,
+        PRIMARY KEY(owner, profile, stored_id)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS agent_model_preferences (
         owner TEXT NOT NULL, profile TEXT NOT NULL, model TEXT NOT NULL, provider TEXT NOT NULL,
         PRIMARY KEY(owner, profile)
@@ -59,8 +63,15 @@ export class AgentStore {
     const additions: Record<string, string> = { title: 'TEXT', ask: 'TEXT', root_key: 'TEXT', updated: 'INTEGER', reply_count: 'INTEGER', latest_reply_id: 'INTEGER NOT NULL DEFAULT 0', read_through: 'INTEGER NOT NULL DEFAULT 0', unread_id: 'INTEGER NOT NULL DEFAULT 0', cached_at: 'INTEGER NOT NULL DEFAULT 0', unavailable: 'INTEGER NOT NULL DEFAULT 0', baseline_pending: 'INTEGER NOT NULL DEFAULT 1' }
     for (const [name, definition] of Object.entries(additions)) if (!columns.has(name)) this.database.exec(`ALTER TABLE agent_references ADD COLUMN ${name} ${definition}`)
   }
+  prepare(owner: string, profile: string, id: string) {
+    this.database.prepare('INSERT OR IGNORE INTO agent_prepared_sessions (owner, profile, stored_id) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM agent_references WHERE owner = ? AND profile = ? AND stored_id = ?)').run(owner, profile, id, owner, profile, id)
+  }
+  prepared(owner: string, profile: string, id: string) {
+    return Boolean(this.database.prepare('SELECT 1 FROM agent_prepared_sessions WHERE owner = ? AND profile = ? AND stored_id = ?').get(owner, profile, id))
+  }
   add(owner: string, profile: string, id: string) {
     this.database.prepare('INSERT OR IGNORE INTO agent_references (owner, profile, stored_id, created, baseline_pending) VALUES (?, ?, ?, ?, 0)').run(owner, profile, id, Date.now())
+    this.database.prepare('DELETE FROM agent_prepared_sessions WHERE owner = ? AND profile = ? AND stored_id = ?').run(owner, profile, id)
     return this.get(owner, profile, id)!
   }
   get(owner: string, profile: string, id: string): AgentReference | undefined {

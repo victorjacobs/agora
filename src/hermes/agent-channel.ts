@@ -10,7 +10,7 @@ import type { HistoryPage, Message, SessionRow } from './types'
 type ReadingObservation = { reading: boolean; acknowledgement?: number }
 export type AgentClient = Pick<ChatClient, keyof ChatClient>
 export interface AgentEntry { id: string; order: number; created: number; ask?: string; rootKey?: string; title?: string; updated?: number; latestReplyId?: number; readThrough?: number; cachedAt?: number; replyCount?: number; unread?: boolean; unreadKey?: string; error?: string }
-type Metadata = { modelPreference?: ModelChoice | null; scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean; summaryCache?: boolean; summaryPending?: boolean }
+type Metadata = { preparedSessions?: boolean; modelPreference?: ModelChoice | null; scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean; summaryCache?: boolean; summaryPending?: boolean }
 type EntryMetadata = Omit<Metadata, 'entries' | 'hasMore'> & { entry: unknown }
 // Slack-style replies are visible user/assistant turns after the initial ask,
 // not raw rows, tool calls, reasoning-only turns or system notices.
@@ -64,6 +64,9 @@ function modelPreference(value: unknown): ModelChoice | null | undefined {
   return { model: choice.model, provider: choice.provider }
 }
 export class AgentChannel {
+  private preparedPersistence = false
+  private preparing = new Map<string, Promise<void>>()
+  private localPrepared = new Set<string>()
   private modelPersistence = false
   private modelLocalChoice = false
   private requestedModel?: ModelChoice
@@ -212,6 +215,29 @@ export class AgentChannel {
       }
     }
   }
+  private async prepare(client: AgentClient): Promise<void> {
+    if (!client.state.selected) return
+    this.assertClient(client)
+    const id = client.state.selected
+    this.localPrepared.add(id)
+    await this.prepareId(id)
+  }
+  private async prepareId(id: string): Promise<void> {
+    if (!this.preparedPersistence) return
+    const generation = this.generation
+    if (this.state.memberIds.has(id) || this.state.entries.some(entry => entry.id === id)) return
+    const pending = this.preparing.get(id)
+    if (pending) return pending
+    const operation = (async () => {
+      const result = await this.api.request<{ scope: string; principal: string; profile: string; id: string; prepared: boolean }>(this.path(), { method: 'POST', body: JSON.stringify({ scope: this.key, action: 'prepare', id }) })
+      if (!this.current(generation)) return
+      if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || result.id !== id || typeof result.prepared !== 'boolean') throw new Error('Agent chat ownership was not confirmed. Retry before sending.')
+      if (result.prepared) this.state.memberIds.add(id)
+      this.state.membershipError = ''
+    })()
+    this.preparing.set(id, operation)
+    try { await operation } finally { if (this.current(generation)) this.preparing.delete(id) }
+  }
   private async installRoot(client: AgentClient) {
     this.state.root = client
     this.state.modelReady = false
@@ -237,7 +263,13 @@ export class AgentChannel {
       this.state.modelError = this.state.modelReady ? previousModel!.error : 'Pick a model before sending.'
       if (this.state.modelReady && this.state.modelPreference?.model === client.state.model && this.state.modelPreference.provider === client.state.provider) void this.saveModelPreference(this.state.modelPreference)
     }
-    client.onModelApplied = choice => {
+    client.onSessionPrepared = async () => {
+      if (!owns()) return
+      try { await this.prepare(client) } catch {
+        if (owns()) this.state.membershipError = 'Agent chat ownership not saved. Retry before sending.'
+      }
+    }
+    client.onModelApplied = async choice => {
       if (!owns()) return
       try { this.assertClient(client); modelPreference(choice) } catch { return }
       this.modelRevision++
@@ -246,6 +278,8 @@ export class AgentChannel {
       this.requestedModel = undefined
       this.state.modelPreference = { ...choice }
       this.state.modelError = ''
+      if (this.preparedPersistence) await client.onSessionPrepared()
+      if (!owns()) return
       void this.saveModelPreference(choice)
     }
     await this.restoreModelPreference()
@@ -348,8 +382,12 @@ export class AgentChannel {
   }
   hide() { this.state.enabled = false; this.close() }
   isMember(session: Pick<SessionRow, 'id' | 'profile'>) {
-    return this.state.enabled && (session.profile || this.profile) === this.profile &&
-      (this.state.memberIds.has(session.id) || this.state.entries.some(entry => entry.id === session.id))
+    if (!this.key || !this.state.enabled || (session.profile || this.profile) !== this.profile) return false
+    if (this.localPrepared.has(session.id) || this.state.memberIds.has(session.id) || this.state.entries.some(entry => entry.id === session.id)) return true
+    return [this.state.root, this.state.recovery].some(client => {
+      if (!client || !session.id || client.state.selected !== session.id) return false
+      try { this.assertClient(client); return true } catch { return false }
+    })
   }
   async syncMembership(sessions: SessionRow[]) {
     if (!this.key || !this.state.enabled) return
@@ -357,16 +395,32 @@ export class AgentChannel {
     const ids = [...new Set(sessions.filter(session => (session.profile || this.profile) === this.profile && !this.isMember(session) && !this.checkingMembership.has(session.id)).map(session => session.id))]
     ids.forEach(id => this.checkingMembership.add(id))
     try {
+      for (const client of new Set([this.state.root, this.state.recovery])) {
+        if (!this.current(generation) || !this.state.enabled) return
+        if (client) {
+          this.assertClient(client)
+          if (client.state.selected) this.localPrepared.add(client.state.selected)
+        }
+      }
+      for (const id of this.localPrepared) {
+        if (!this.current(generation) || !this.state.enabled) return
+        await this.prepareId(id)
+      }
+      if (!this.current(generation) || !this.state.enabled) return
+      this.state.membershipError = ''
       for (let offset = 0; offset < ids.length; offset += 40) {
         if (!this.current(generation) || !this.state.enabled) return
         const batch = ids.slice(offset, offset + 40)
         const query = batch.map(id => `&id=${encodeURIComponent(id)}`).join('')
-        const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; hasMore: boolean }>(this.path() + query)
+        const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; preparedIds?: unknown; hasMore: boolean }>(this.path() + query)
         if (!this.current(generation) || !this.state.enabled) return
         if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > batch.length || result.hasMore !== false) throw new Error('Invalid Agent membership lookup.')
         const entries = result.entries.map(reference)
-        if (new Set(entries.map(entry => entry.id)).size !== entries.length || entries.some(entry => !batch.includes(entry.id))) throw new Error('Invalid Agent membership lookup.')
-        entries.forEach(entry => this.state.memberIds.add(entry.id))
+        const prepared = result.preparedIds === undefined ? [] : result.preparedIds
+        if (!Array.isArray(prepared) || prepared.length > batch.length || prepared.some(id => typeof id !== 'string' || !batch.includes(id))) throw new Error('Invalid Agent prepared membership lookup.')
+        const members = [...entries.map(entry => entry.id), ...prepared as string[]]
+        if (new Set(members).size !== members.length || entries.some(entry => !batch.includes(entry.id))) throw new Error('Invalid Agent membership lookup.')
+        members.forEach(id => this.state.memberIds.add(id))
         this.state.membershipError = ''
       }
     } catch {
@@ -384,6 +438,7 @@ export class AgentChannel {
       const result = await this.api.request<Metadata>(`${this.path()}&before=${before}`)
       if (!this.current(generation) || read !== this.read) return
       const entries = this.metadataEntries(result)
+      this.preparedPersistence = result.preparedSessions === true
       this.modelPersistence = result.modelPreference !== undefined
       if (!this.modelLocalChoice && modelRevision === this.modelRevision) {
         this.state.modelPreference = modelPreference(result.modelPreference)
@@ -420,7 +475,12 @@ export class AgentChannel {
       }
       if (!root.state.selected || !root.state.runtime || root.state.connection !== 'ready' || root.state.error) throw new Error(root.state.error || 'Chat creation outcome is unknown. Check classic history before creating another ask.')
       this.assertClient(root)
+      await this.prepare(root)
+      if (!this.current(generation)) return
+      this.assertClient(root)
       await root.send()
+      if (!this.current(generation)) return
+      await this.prepare(root)
       if (!this.current(generation)) return
       if (root.state.submission !== 'accepted') throw new Error(root.state.submission === 'unknown' ? 'Prompt outcome is unknown. Open the chat and check before sending again.' : root.state.error || 'Hermes did not accept the ask. Open the chat to recover.')
       this.replyBaselines.set(root.state.selected, 0)
@@ -645,6 +705,7 @@ export class AgentChannel {
   }
   dispose() {
     this.generation++; this.read++; this.opening++; this.modelRevision++; this.modelRestore++
+    this.preparedPersistence = false; this.preparing.clear(); this.localPrepared.clear()
     this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.modelPersistence = false
     this.enabling = undefined; this.recoveryDraft = undefined
     const clients = new Set([...this.state.threads.values(), this.state.root, this.state.recovery])

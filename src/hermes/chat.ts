@@ -5,8 +5,6 @@ import { appendReasoning, excludeReplyFromReasoning, finishReasoning, restoreRea
 import { compressionStatus } from './compression'
 import { approvalChoices, eventApproval } from './approvals'
 import { commandCatalog, executeCommand, slashCommand } from './commands'
-import { inspectMemory, readMemoryEntry, mutateMemoryEntry, type MemoryInspectionSection } from './memory-state'
-import { pendingMemory } from './memory'
 import { providerQuota } from './quota'
 import { modelSwitchValue, reasoningEfforts, type ModelChoice, type ModelChangeResult, type ModelInventory, type ModelProvider, type SessionModelInfo } from './settings'
 import { anchorFinishedTasks, reconcileTasks, taskEvent, taskRunning, type BackgroundTask, type SubagentRoster } from './tasks'
@@ -96,8 +94,9 @@ export class ChatClient {
   private settingsMutation = false
   private settingsRevision = 0
   onReply: (session: SessionRow) => void = () => {}
+  onSessionPrepared: () => void | Promise<void> = () => {}
   onModelRequested: (choice: ModelChoice) => void = () => {}
-  onModelApplied: (choice: ModelChoice) => void = () => {}
+  onModelApplied: (choice: ModelChoice) => void | Promise<void> = () => {}
   onModelCancelled: () => void = () => {}
   private settingsReadGeneration = 0
   private selectionGeneration = 0
@@ -398,26 +397,6 @@ export class ChatClient {
     if (['model', 'provider', 'reasoning_effort', 'reasoning_effort_wire'].some(key => typeof info[key as keyof SessionModelInfo] === 'string')) this.settingsRevision++
   }
 
-  async inspectMemory(section: MemoryInspectionSection, profile?: string) {
-    if (this.stopped || this.state.connection !== 'ready' || profile !== this.state.profile) throw new Error('Connect to Hermes to inspect memory.')
-    return inspectMemory(this.api, this.gateway, section, profile, this.state.runtime)
-  }
-
-  async readMemoryEntry(id: string, profile: string) {
-    if (this.stopped || this.state.connection !== 'ready' || this.state.profile && profile !== this.state.profile) throw new Error('Connect to the selected profile to read memory.')
-    return readMemoryEntry(this.api, id, profile)
-  }
-
-  async mutateMemoryEntry(id: string, profile: string, content?: string) {
-    if (this.stopped || this.state.connection !== 'ready' || this.state.profile && profile !== this.state.profile) throw new Error('Connect to the selected profile to change memory.')
-    return mutateMemoryEntry(this.api, id, profile, content)
-  }
-
-  async pendingMemory(runtime: string, profile?: string) {
-    if (this.stopped || this.state.connection !== 'ready' || !runtime || runtime !== this.state.runtime || profile !== this.state.profile) throw new Error('Open a connected chat to review memory.')
-    return pendingMemory(this.gateway, runtime, profile)
-  }
-
   async providerQuota(provider: string, profile?: string) {
     if (this.stopped || this.state.connection !== 'ready') throw new Error('Connect to Hermes to check quota.')
     return providerQuota(this.gateway, provider, profile)
@@ -514,11 +493,12 @@ export class ChatClient {
       if (result.info) this.applyModelInfo(result.info)
       else if (!result.deferred) { this.state.model = choice.model; this.state.provider = choice.provider; this.state.reasoningWire = '' }
       this.state.settingsNotice = [result.warning, result.deferred ? 'Model change queued for the next turn.' : ''].filter(Boolean).join(' ')
-      if (!result.deferred) this.onModelApplied({ model: this.state.model, provider: this.state.provider })
+      if (!result.deferred) await this.onModelApplied({ model: this.state.model, provider: this.state.provider })
     } catch (error) {
       if (generation === this.selectionGeneration && !this.stopped) this.state.settingsError = error instanceof ConnectionLost
         ? 'The model change may have reached Hermes. Reconnect to check its current setting.' : errorMessage(error)
     } finally {
+      if (generation === this.selectionGeneration && !this.stopped && this.scopeUsable()) await this.onSessionPrepared()
       this.settingsMutation = false
       this.state.settingsPending = false
       if (!this.state.settingsError) void this.refreshSettings()
@@ -544,6 +524,7 @@ export class ChatClient {
       if (generation === this.selectionGeneration && !this.stopped) this.state.settingsError = error instanceof ConnectionLost
         ? 'The reasoning change may have reached Hermes. Reconnect to check its current setting.' : errorMessage(error)
     } finally {
+      if (generation === this.selectionGeneration && !this.stopped && this.scopeUsable()) await this.onSessionPrepared()
       this.settingsMutation = false
       this.state.settingsPending = false
       if (!this.state.settingsError) void this.refreshSettings()
@@ -1065,6 +1046,8 @@ export class ChatClient {
       this.state.connection = 'ready'
       this.rememberRuntime()
       this.markReplyRead()
+      await this.onSessionPrepared()
+      if (generation !== this.selectionGeneration || !this.scopeUsable()) return
       await this.refreshSessions()
       void this.refreshSettings()
     } catch (error) {

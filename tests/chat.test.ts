@@ -48,6 +48,41 @@ function setup(selected = '') {
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 describe('chat recovery and session ownership', () => {
+  it('awaits the opt-in creation owner before exposing a new chat in refreshed lists', async () => {
+    const { chat, state, api } = setup()
+    await chat.start('work')
+    const prepared = deferred<void>()
+    const owner = vi.fn(() => prepared.promise)
+    chat.onSessionPrepared = owner
+    vi.mocked(api.sessions).mockClear()
+    const creation = chat.newChat()
+    await vi.waitFor(() => expect(owner).toHaveBeenCalledExactlyOnceWith())
+    expect(state.selected).toBe('new')
+    expect(api.sessions).not.toHaveBeenCalled()
+    prepared.resolve()
+    await creation
+    expect(api.sessions).toHaveBeenCalledOnce()
+    chat.dispose()
+  })
+
+  it('rechecks prepared ownership after an uncertain model switch that may have persisted a row', async () => {
+    const { chat, state, gateway } = setup()
+    await chat.start('work')
+    const owner = vi.fn(async () => {})
+    chat.onSessionPrepared = owner
+    state.modelProviders = [{ slug: 'configured', name: 'Configured', models: ['second'] }]
+    const request = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation((method, params) => {
+      if (method === 'config.set') throw new ConnectionLost()
+      return request(method, params)
+    })
+    await chat.chooseModel({ model: 'second', provider: 'configured' })
+    expect(owner).toHaveBeenCalledTimes(2)
+    expect(state.settingsError).toMatch(/may have reached/i)
+    expect(gateway.request).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
+    chat.dispose()
+  })
+
   it.each(['', 'b'])('skips remembered-chat restoration on an Agent launch but preserves explicit selection %s', async selected => {
     const key = 'agora.last-chat:["https://hermes.test","work","dashboard"]'
     const saved = JSON.stringify({ id: 'a', profile: 'work' })

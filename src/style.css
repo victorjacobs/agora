@@ -177,7 +177,6 @@ dialog input { margin-top: 8px; }
 .app-rail button { position: relative; display: grid; place-items: center; padding: 9px; border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 9px; }
 .app-rail button.active { color: var(--link); background: var(--selected); border-color: var(--selected-border); }
 .app-rail svg { width: 20px; height: 20px; }
-.rail-badge { position: absolute; top: -3px; right: -3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--primary); color: var(--on-primary); font-size: 9px; line-height: 15px; }
 .rail-label { display: none; }
 .sidebar-catalog { display: contents; }
 .navigation-sheet { padding: 0; }
@@ -203,15 +202,12 @@ dialog input { margin-top: 8px; }
   .conversation-drawer .sidebar { height: 100%; max-height: none; padding: calc(12px + env(safe-area-inset-top, 0px)) 16px calc(16px + var(--app-safe-bottom)) max(16px, env(safe-area-inset-left, 0px)); border-right: 1px solid var(--border); }
   .conversation-drawer .sidebar-heading { margin-bottom: 12px; }
   .conversation-drawer .sidebar-heading h2 { font: 600 25px Georgia, serif; }
-  .drawer-new-chat { display: flex; align-items: center; justify-content: center; gap: 8px; flex-shrink: 0; width: 100%; min-height: 46px; margin-bottom: 14px; color: var(--link); background: transparent; border-color: var(--link); }
-  .drawer-new-chat svg { width: 20px; height: 20px; }
   .conversation-drawer .sidebar-search { width: 44px; height: 44px; }
   .conversation-drawer .sidebar-catalog { display: block; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
   .conversation-drawer .session-list { overflow: visible; }
   .drawer-destinations { flex-shrink: 0; margin-bottom: 12px; }
   .drawer-destinations button, .drawer-settings { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid transparent; background: transparent; text-align: left; }
   .drawer-destinations svg, .drawer-settings svg { width: 20px; height: 20px; flex-shrink: 0; }
-  .drawer-destinations .memory-section-count { margin-left: auto; }
   .drawer-destinations .active, .drawer-settings.active { background: var(--selected); color: var(--link); border-color: var(--selected-border); }
   .drawer-footer { flex-shrink: 0; border-top: 1px solid var(--border); margin-top: 12px; padding-top: 8px; }
   .drawer-chat-actions { display: flex; gap: 8px; }
@@ -230,8 +226,6 @@ dialog input { margin-top: 8px; }
 @media (prefers-reduced-motion: reduce) {
   .conversation-drawer #mobile-navigation-content { transition: none; }
 }
-
-.memory-section-count { flex-shrink: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 
 .compression-status { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 8px; background: var(--selected); border: 1px solid var(--selected-border); border-radius: 9px; color: var(--text); font-size: 13px; font-weight: 550; }
 

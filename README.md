@@ -33,9 +33,8 @@ sign-in. Agora provides the chat interface.
   Supports PNG, JPEG, WebP, and GIF, up to 8 images of 10 MB each.
   Click any chat image to enlarge it and download it from the viewer; close with Escape, the close button, or
   a click outside the image viewer.
-- Memory view with saved notes, user preferences, soul and custom instructions,
-  provider status, readable inline approvals, and staged-write previews.
-- Results between Chats and Memory: a read-only, newest-first feed of scheduled
+- Inline memory approval cards with the proposed change and explicit save/reject controls.
+- Results: a read-only, newest-first feed of scheduled
   job outputs, with **All results** or a single sidebar job and run-status filtering.
   Assistant replies use safe Markdown; run conversations and older messages open
   on demand. **Manage job** opens that exact job in Cron. Script-only output is
@@ -111,7 +110,8 @@ sign-in. Agora provides the chat interface.
   threads use the existing rich chat controls. It enables automatically whenever
   its stable scope is verified, ignoring the old local opt-in preference; there is
   no Settings checkbox or disabling toggle. Confirmed Agent members stay separate
-  from ordinary chat lists; explicit chat links and **Open chat** retain classic
+  from ordinary chat lists, including verified model-preparation sessions before
+  an ask is sent; explicit chat links and **Open chat** retain classic
   access. The Agent model choice is remembered for new asks across app launches
   in the same signed-in endpoint/profile scope. Existing threads retain their
   own Hermes chat settings; their current model appears beneath **Thread**.
@@ -119,9 +119,10 @@ sign-in. Agora provides the chat interface.
   scope falls back to classic chat. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
   Mobile uses one full-height left sidebar, opened by the top-left menu in every
-  workspace. New chat, chat search/history/pins and activity, Results, Memory,
-  Jobs, and Settings all live there; account and sign out sit in its footer.
-  Results jobs, Memory sections and scheduled jobs are selected in the same
+  workspace. Agent comes first when available, followed by Chat, Results and Jobs.
+  Chat starts a new conversation; existing chats remain in search/history/pins
+  with their activity indicators. Settings, account and sign out sit in the footer.
+  Results jobs and scheduled jobs are selected in the same
   sidebar, with no bottom tabs or More sheet. An **experimental** exact-left-edge
   swipe also opens it (on iOS, only in the installed PWA); physical iPhone testing
   remains required before merge. See the [trial boundaries and acceptance gate](docs/experimental-conversation-drawer.md).
@@ -186,7 +187,7 @@ Hermes's grants remain valid. Desktop packaging is not implemented yet.
 | `AGORA_PUBLIC_ORIGIN` | Optional canonical HTTPS origin, e.g. `https://agora.example.com`. Enables hosted bridge login; requires the Hermes callback allowlist change. Omit for laptop mode. |
 | `AGORA_PUSH_VAPID_FILE` | Runtime path to private stable VAPID JSON (`publicKey`, `privateKey`, `subject`). Unset disables background Web Push. See [setup](docs/push.md). |
 | `AGORA_PORT` | Port for `agora-start`; defaults to `5173`. |
-| `AGORA_APP_DB` | Durable Agent references, model/provider preference, cached first user messages, thread titles/timestamps/counts and read watermarks—not full transcripts or replies. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Protect its message text and back it up separately; do not treat it as an auth cache. |
+| `AGORA_APP_DB` | Durable Agent references and prepared-session IDs, model/provider preference, cached first user messages, thread titles/timestamps/counts and read watermarks—not full transcripts or replies. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Protect its message text and back it up separately; do not treat it as an auth cache. |
 | `AGORA_SESSION_DB` | SQLite login-session cache path for the Node bridge (including Vite development). Defaults to `$XDG_STATE_HOME/agora/sessions.sqlite`, or `~/.local/state/agora/sessions.sqlite` if unset. Set `:memory:` to disable disk persistence. |
 | `AGORA_SESSION_IDLE_SECONDS` | Positive integer rolling idle limit; defaults to `2592000` (30 days). Authenticated HTTP activity renews the limit and cookie lifetime. |
 | `HERMES_TARGET` | Development proxy target when `HERMES_ENDPOINT` is omitted; defaults to `http://127.0.0.1:8080`. |
@@ -492,24 +493,10 @@ is still pending. Check the [integration notes](docs/integration.md) when using 
 different revision. Dashboard access is access to the operator's Hermes
 installation; Agora does not provide independent per-user isolation.
 
-Memory review is available from the Memory icon in the left rail. Inline
-approval cards show the change and offer **Save this change** or **Reject**.
-The view also loads staged-write previews for the selected conversation’s profile.
-Hermes currently truncates staged proposals and does not expose a full review API,
-so Agora shows those as previews without approval buttons. No Hermes patches,
-internal-file access, or changes to the memory approval policy are required.
-
-The same sidebar includes **Saved memory**, **User profile**, **Soul & instructions**,
-and **Memory providers**. These show the selected conversation's
-profile (or Hermes's current profile when no conversation is selected). Open a
-saved entry to load its complete text; the list shows previews. Use **Edit** to
-change the text or **Delete** to review and confirm removal. Changes go directly
-to Hermes and refresh the list after success; unsupported writes show an error.
-Soul, instructions, and provider status remain read-only. External memory
-providers may hold additional data that Hermes's built-in memory APIs do not
-expose. Unsupported sections show their error without blocking the others.
-Inspection loads on opening a section or clicking Refresh, with no background
-polling or browser persistence.
+Memory requests remain inline in their conversation. Approval cards show the
+proposed change and offer **Save this change** or **Reject**; showing a card never
+answers it automatically. Agora has no separate Memory workspace or saved-memory
+editor. Hermes memory and its approval policy remain unchanged.
 
 ## Further documentation
 

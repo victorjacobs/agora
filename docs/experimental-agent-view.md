@@ -85,6 +85,23 @@ lookup must confirm the exact stored ID/profile before membership is written.
 `session.create` alone only reserves an ID in the inspected Hermes baseline; it
 is not proof of durable history.
 
+Model/reasoning setup can persist a chat with a typed `model_switch` row before
+any human ask. Agent records verified prepared-session IDs separately from feed
+references, under the same owner/profile, so those chats stay out of ordinary
+history, pins and search across reloads. Page reads advertise
+`preparedSessions: true`; POST `{scope, action: "prepare", id}` verifies native
+ID/profile and the current principal before saving. A native 404 returns
+`prepared: false` without claiming durable provenance; live root/recovery IDs
+remain hidden locally and registration retries at subsequent settlement or an
+explicit membership retry. Bounded ID lookups return `preparedIds` separately
+from accepted `entries`. Accepted reference mapping removes the prepared marker
+and adds the ask normally; preparation alone never manufactures a feed entry.
+
+Old orphan sessions with no saved Agent provenance remain visible. Untitled
+names, empty counts, `model_switch` markers and `source: desktop` also occur in
+ordinary chats and cannot safely reconstruct ownership. No chats are deleted or
+globally hidden by title/count, and direct chat links remain available.
+
 Agent's model/provider preference is stored separately in the same application
 database, under that verified owner/profile. Page reads advertise
 `modelPreference: null | {model, provider}`; `POST /api/agora/agent?profile=...`

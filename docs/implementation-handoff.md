@@ -116,8 +116,13 @@ the default landing view. The Experimental setting and browser opt-in preference
 are removed; old preference values have no effect. Explicit chat links and
 `?view=chat` retain classic access, and unsupported/unverified scopes fall back to
 classic chat. Default Agent URLs are established before last-chat restoration.
-Confirmed Agent membership filters ordinary sidebar groups and the switcher;
-thread Open chat and explicit links still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
+Confirmed Agent membership filters ordinary sidebar groups and the switcher.
+This includes separately persisted prepared-session IDs created during model
+setup, not just accepted asks. Preparation verifies native metadata and scoped
+identity but never creates a feed row; accepted mapping promotes it. Existing
+unmarked orphan sessions cannot safely be recovered by title, message count,
+typed model markers or source and remain visible rather than hiding real chats.
+Thread Open chat and explicit links still work. Owner-scoped reference-only GET lookups accept up to 40 repeated `id`
 parameters, so older members are excluded without loading the whole feed or any
 transcripts. In-flight lookups are coalesced, stale-scope replies discarded, and
 lookup failures leave chats accessible with an explicit retry warning.
@@ -209,13 +214,22 @@ chevron, hover/focus affordances and an explicit selected state.
 At widths up to 760px, the existing `navigationSheet` native dialog and deferred
 Teleport now host one full-height sidebar on every workspace. Bottom tabs, More
 and body selectors are removed. The same reactive chat list/search/pins/activity
-and workspace catalogs remain in `App.vue`; Results, Memory, Cron and Settings
-retain their original controllers and notification lifetime. New chat, workspace
+and workspace catalogs remain in `App.vue`; Results, Cron and Settings
+retain their original controllers and notification lifetime. Chat creation, workspace
 and catalog selections close idempotently before asynchronous work; Escape,
 backdrop, auth/profile/endpoint and breakpoint changes reuse the existing cleanup.
 The top-left menu remains the button fallback. Short viewports scroll the full
 sidebar; normal phone viewports keep the account footer outside the catalog's
 scroll owner. Desktop rail/sidebar layout is unchanged.
+
+Agent is the first mobile workspace action, above Chat/Results/Jobs. The redundant
+mobile New chat button is removed; Chat uses the existing new-chat action. Reopen
+an existing chat through history/search to retain its own draft and runtime.
+Desktop keeps its explicit New chat action. The Memory workspace and its
+inspection/editing/pending-preview code are removed, including navigation,
+badges and workspace-only API helpers. Legacy Memory URLs normalize to Chat when
+they identify a stored chat, otherwise Agent. Inline native memory approvals
+remain explicit in chats; no Hermes memory data or approval policy is changed.
 
 `#app` owns the bottom safe area; there is no tab-bar height or extra shell inset.
 The visualViewport sizing and touch-send focus guard are retained because they
