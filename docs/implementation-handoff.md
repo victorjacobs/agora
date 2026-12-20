@@ -227,6 +227,15 @@ New chat/sign out and desktop. `composer-enter-smoke.mjs` and `last-chat-smoke.m
 cover native input and durable selection separately. These do not establish
 physical iOS native-edge/keyboard behavior or live authenticated acceptance.
 
+The viewport-fixed `body` explicitly paints `var(--page)`, not just the root
+canvas. WebKit's [fixed-container edge detection](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/LocalFrameView.cpp)
+reads the candidate renderer's background and otherwise samples
+[fixed/sticky layers separately](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/PageColorSampler.cpp).
+Leaving the fixed body transparent can therefore prevent a definite edge color
+even when the page looks solid. The browser smoke asserts the opaque theme-colored
+body; this is a native top-edge blur candidate, not physical iOS confirmation.
+No status-bar metadata, safe-area spacing or header positioning changes are made.
+
 ## Last-opened chat
 
 `ChatClient` restores only after authentication and endpoint/launch-profile

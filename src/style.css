@@ -2,7 +2,7 @@
 * { box-sizing: border-box; }
 html { height: 100%; overflow: hidden; touch-action: pan-x pan-y; }
 /* iOS standalone can scroll the document despite overflow: hidden. */
-body { position: fixed; inset: 0; margin: 0; overflow: hidden; }
+body { position: fixed; inset: 0; margin: 0; overflow: hidden; background-color: var(--page); }
 #app { position: absolute; top: var(--app-top, 0px); width: 100%; height: var(--app-height, 100vh); height: var(--app-height, 100dvh); overflow: hidden; padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--app-safe-bottom) env(safe-area-inset-left); }
 button, input, textarea, select { font: inherit; }
 @media (pointer: coarse) {

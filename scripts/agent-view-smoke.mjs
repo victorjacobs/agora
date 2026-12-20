@@ -179,6 +179,8 @@ try {
   }
   async function capture(page, name) {
     await page.evaluate(() => document.fonts.ready)
+    const canvas = await page.evaluate(() => ({ body: getComputedStyle(document.body).backgroundColor, page: getComputedStyle(document.documentElement).backgroundColor }))
+    assert.equal(canvas.body, canvas.page, 'The viewport-fixed body must paint the opaque page color for WebKit edge sampling')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, 'No page overflow')
     const userColors = await page.locator('.message.user > .message-author:visible, .agent-byline strong:visible').evaluateAll(authors => authors.map(author => getComputedStyle(author).color))
     for (const color of userColors) {
