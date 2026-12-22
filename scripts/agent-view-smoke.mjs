@@ -56,6 +56,7 @@ let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: 
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 let modelPreferenceEnabled = false, modelPreference = null
 const sessionModels = new Map()
+const inventoryModels = new Map()
 const preparedIds = new Set()
 const owners = new Map()
 const syntheticSubagents = new Map()
@@ -172,7 +173,11 @@ try {
         }
         else if (call.method === 'subagent.list') result = { subagents: syntheticSubagents.get(call.params.session_id.replace('runtime-', '')) || [] }
         else if (call.method === 'process.list') result = { processes: [] }
-        else if (call.method === 'model.options') result = { model: sessionModels.get(call.params.session_id?.replace('runtime-', '')) || 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1', 'fixture-review', 'fixture-guarded'] }] }
+        else if (call.method === 'model.options') {
+          const id = call.params.session_id?.replace('runtime-', '')
+          result = { model: rows.get(id)?.messages.length ? sessionModels.get(id) || 'gpt-6.1' : 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1', 'fixture-review', 'fixture-guarded'] }] }
+          inventoryModels.set(call.params.session_id, result.model)
+        }
         else if (call.method === 'config.get') result = { value: 'high' }
         else if (call.method === 'config.set') {
           if (call.params.key === 'model') {
@@ -182,7 +187,7 @@ try {
             assert.match(call.params.value, /^(gpt-6\.1|fixture-review|fixture-guarded) --provider fixture --session$/)
             const model = call.params.value.split(' ')[0]
             if (model === 'fixture-guarded') result = { confirm_required: true, confirm_message: 'Fictional guarded-model confirmation.' }
-            else { sessionModels.set(id, model); result = { info: { model, provider: 'fixture' } } }
+            else { sessionModels.set(id, model); result = { value: model, scope: 'session', confirm_required: false } }
           } else result = { value: call.params.value }
         }
         else if (call.method !== 'client.capabilities') { errors.push(`Unexpected fixture RPC ${call.method}`); return }
@@ -811,6 +816,11 @@ try {
   const submissionsBeforeRestore = calls.filter(call => call.method === 'prompt.submit').length
   await relaunchedPage.goto(`${origin}/?view=agent`)
   await relaunchedPage.waitForFunction(choice => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select?.value === choice && !select.disabled }, savedChoice)
+  const restoredRuntime = calls.findLast(call => call.method === 'config.set' && call.params.value === 'fixture-review --provider fixture --session').params.session_id
+  assert.equal(sessionModels.get(restoredRuntime.replace('runtime-', '')), 'fixture-review')
+  assert.equal(inventoryModels.get(restoredRuntime), 'gpt-6.1', 'Lazy inventory deliberately keeps the different profile default')
+  assert.equal(await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').inputValue(), savedChoice, 'The acknowledged session model wins over the later inventory default')
+  await capture(relaunchedPage, 'desktop-agent-confirmed-model')
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, submissionsBeforeRestore, 'Relaunch restores settings without submitting a prompt')
   await relaunchedPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled chat').length === 2)
   const preparedReadback = await relaunchedPage.evaluate(async ids => (await (await fetch('/api/agora/agent?profile=work' + ids.map(id => '&id=' + encodeURIComponent(id)).join(''))).json()).preparedIds, preparedBeforeRelaunch)

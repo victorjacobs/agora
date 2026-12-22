@@ -176,6 +176,15 @@ their own settings. Never persist an inventory default as an explicit choice,
 silently approve a guarded switch, or send under a fallback while restoration is
 unresolved. The read-only model label beneath the thread title uses that selected
 thread's actual state, not the root preference; absent models stay absent.
+An active session's known model/provider is not overwritten by `model.options`.
+On the inspected Hermes gateway, an unspawned agent's inventory can still report
+the profile default even after a session-scoped model switch was acknowledged.
+Inventory refreshes update available choices and reasoning, using their current
+model/provider only before a runtime exists or when its model is unknown. Session
+snapshots, accepted switches and live `session.info` retain their existing update
+paths. The Agent browser fixture deliberately keeps a different lazy inventory
+default and uses the native value-only acknowledgement, covering manual choice,
+fresh-client restoration, next-ask root replacement and thread model labels.
 Thread replies remain settings-free, inline after the messages on desktop and
 bottom-pinned with a separately scrolling transcript on mobile. `inline-flow`
 controls desktop scrolling independently of the compact `inline-reply` styling.

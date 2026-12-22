@@ -99,6 +99,7 @@ export class ChatClient {
   onModelApplied: (choice: ModelChoice) => void | Promise<void> = () => {}
   onModelCancelled: () => void = () => {}
   private settingsReadGeneration = 0
+  private sessionModelKnown = false
   private selectionGeneration = 0
   private connectionGeneration = 0
   private searchTimer?: ReturnType<typeof setTimeout>
@@ -390,7 +391,10 @@ export class ChatClient {
   }
 
   private applyModelInfo(info: SessionModelInfo) {
-    if (typeof info.model === 'string') this.state.model = info.model
+    if (typeof info.model === 'string') {
+      this.state.model = info.model
+      this.sessionModelKnown = Boolean(info.model)
+    }
     if (typeof info.provider === 'string') this.state.provider = info.provider
     if (typeof info.reasoning_effort === 'string') this.state.reasoning = info.reasoning_effort
     if (typeof info.reasoning_effort_wire === 'string') this.state.reasoningWire = info.reasoning_effort_wire
@@ -419,8 +423,11 @@ export class ChatClient {
       if (!Array.isArray(inventory.providers)) throw new Error('Model choices are unavailable from this Hermes gateway.')
       this.state.modelProviders = inventory.providers
       if (revision === this.settingsRevision) {
-        this.state.model = inventory.model || this.state.model
-        this.state.provider = inventory.provider || this.state.provider
+        // A lazy runtime's inventory can still report the profile default after a session-scoped switch.
+        if (!this.state.runtime || !this.sessionModelKnown) {
+          this.state.model = inventory.model || this.state.model
+          this.state.provider = inventory.provider || this.state.provider
+        }
         this.state.reasoning = reasoning.value || this.state.reasoning
       }
     } catch (error) {
@@ -491,7 +498,7 @@ export class ChatClient {
         return
       }
       if (result.info) this.applyModelInfo(result.info)
-      else if (!result.deferred) { this.state.model = choice.model; this.state.provider = choice.provider; this.state.reasoningWire = '' }
+      else if (!result.deferred) this.applyModelInfo({ model: choice.model, provider: choice.provider, reasoning_effort_wire: '' })
       this.state.settingsNotice = [result.warning, result.deferred ? 'Model change queued for the next turn.' : ''].filter(Boolean).join(' ')
       if (!result.deferred) await this.onModelApplied({ model: this.state.model, provider: this.state.provider })
     } catch (error) {
@@ -533,6 +540,7 @@ export class ChatClient {
 
   private resetSettings() {
     this.settingsReadGeneration++
+    this.sessionModelKnown = false
     this.state.settingsLoading = false
     this.state.settingsPending = this.settingsMutation
     this.state.settingsError = ''
