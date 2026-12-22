@@ -187,6 +187,7 @@ try {
         else if (call.method === 'config.get') result = { value: 'high' }
         else if (call.method === 'config.set') {
           if (call.params.key === 'model') {
+            if (rootHandoffGate?.authEntered) { rootHandoffGate.modelEntered = true; await rootHandoffGate.model }
             const id = call.params.session_id.replace('runtime-', '')
             assert.ok(rows.has(id)); assert.equal(call.params.scope, 'session'); assert.equal(call.params.profile, 'work')
             assert.equal(call.params.confirm_expensive_model, false, 'Fixture model restoration must not auto-confirm a guarded switch')
@@ -285,7 +286,7 @@ try {
     await fixture(context)
     const probe = await context.newPage()
     probe.on('pageerror', error => errors.push(error.message))
-    let releaseAuth, releaseSettings
+    let releaseAuth, releaseSettings, releaseModel
     const report = { data: 'Fictional fail-closed fixtures; actual Vue App in Chromium, not physical iOS.', stages: {} }
     const waitForGate = async field => {
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -312,6 +313,7 @@ try {
         const bounds = element => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
         const sample = () => ({ connected: input.isConnected, same: document.querySelector('#agent-root') === input,
           focused: document.activeElement === input, value: input.value, readonly: input.readOnly, disabled: input.disabled,
+          modelWarnings: [...document.querySelectorAll('.agent-channel > .banner[role="alert"]')].map(element => element.textContent),
           input: bounds(input), form: bounds(form), footer: bounds(footer),
           rootStop: Boolean(document.querySelector('.agent-channel .stop')), rootTasks: Boolean(document.querySelector('.agent-channel .pinned-work')) })
         const samples = [], record = () => samples.push(sample())
@@ -322,7 +324,7 @@ try {
         window.rootContinuity = { sample, stop: () => { observer.disconnect(); cancelAnimationFrame(frame); return samples } }
       })
       await snapshot('before')
-      rootHandoffGate = { auth: new Promise(resolve => { releaseAuth = resolve }), settings: new Promise(resolve => { releaseSettings = resolve }) }
+      rootHandoffGate = { auth: new Promise(resolve => { releaseAuth = resolve }), settings: new Promise(resolve => { releaseSettings = resolve }), model: new Promise(resolve => { releaseModel = resolve }) }
       await probe.keyboard.press('Enter')
       await waitForGate('authEntered')
       const accepted = references.at(-1).id
@@ -332,6 +334,9 @@ try {
       await waitForGate('settingsEntered')
       await snapshot('settings-delayed')
       releaseSettings()
+      await waitForGate('modelEntered')
+      await snapshot('model-delayed')
+      releaseModel()
       await probe.waitForFunction(() => !document.querySelector('#agent-root')?.readOnly && document.querySelector('.agent-channel select[aria-label="Model"]')?.value === JSON.stringify(['fixture', 'fixture-review']))
       await snapshot('settled')
       await probe.locator('#agent-root').fill('A separate next draft.')
@@ -343,7 +348,8 @@ try {
       assert.ok(report.samples.length > 4)
       assert.ok(report.samples.every(sample => sample.connected && sample.same), 'Root composer element dropped out during accepted handoff')
       assert.ok(report.samples.every(sample => sample.focused), 'Root composer focus dropped out during accepted handoff')
-      for (const stage of ['controller-delayed', 'settings-delayed', 'settled', 'next-draft']) {
+      assert.ok(report.samples.every(sample => !sample.modelWarnings.length), 'Normal saved-model restoration flashed an alert')
+      for (const stage of ['controller-delayed', 'settings-delayed', 'model-delayed', 'settled', 'next-draft']) {
         const current = report.stages[stage]
         for (const part of ['input', 'form', 'footer']) for (const axis of ['x', 'y', 'width', 'height']) {
           assert.ok(Math.abs(current[part][axis] - report.stages.before[part][axis]) < 1, `${stage} ${part}.${axis} moved`)
@@ -354,7 +360,7 @@ try {
       assert.equal(report.stages['next-draft'].value, 'A separate next draft.')
       assert.equal(rows.get(accepted).messages.length, 1)
     } finally {
-      releaseAuth?.(); releaseSettings?.()
+      releaseAuth?.(); releaseSettings?.(); releaseModel?.()
       await writeFile(resolve(output, 'root-handoff.json'), JSON.stringify(report, null, 2))
       rootHandoffGate = undefined
       await context.close()

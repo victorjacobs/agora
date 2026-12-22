@@ -86,6 +86,10 @@ quoted result delimiters, reconnect, navigation and exact stored placement.
 
 ## Layout and scroll stability
 
+Routine saved-model restoration stays pending without announcing an unconfirmed
+model error before Hermes replies. Actual confirmation requirements and failed
+restoration remain visible and keep Send blocked.
+
 Accepted Agent asks hand off to a fresh root owner without unmounting the existing
 composer; delayed connection/model setup remains readonly and does not display
 the accepted thread's Stop/tasks or replay its draft. A failed replacement retries

@@ -492,6 +492,32 @@ it('retries only the next root after a mapped ask when its replacement connectio
   expect(clients[1]!.dispose).toHaveBeenCalled()
 })
 
+it('keeps automatic model restoration pending without announcing an unconfirmed model error', async () => {
+  const switching = deferred<void>()
+  const choice = { model: 'second', provider: 'configured' }
+  const { state, channel, api, clients } = fixture(client => {
+    vi.mocked(client.chooseModel).mockImplementation(async value => {
+      client.onModelRequested(value)
+      await switching.promise
+      client.state.model = value.model; client.state.provider = value.provider
+      await client.onModelApplied(value)
+    })
+  })
+  vi.mocked(api.request).mockImplementation(async (_path, options) => options?.method === 'POST'
+    ? { scope, principal: 'alice', profile: 'work', modelPreference: choice }
+    : snapshot([], { modelPreference: choice }))
+  const enabling = channel.enable()
+  await vi.waitFor(() => expect(clients[0]?.chooseModel).toHaveBeenCalled())
+  try {
+    expect(state.modelError).toBe('')
+    expect(state.modelRestoring).toBe(true)
+    expect(state.modelReady).toBe(false)
+  } finally { switching.resolve(); await enabling }
+  expect(state.modelRestoring).toBe(false)
+  expect(state.modelReady).toBe(true)
+  expect(state.modelError).toBe('')
+})
+
 it('restores a saved model before launch and on the next root without changing opened threads', async () => {
   const { state, channel, api, clients } = fixture()
   const choice = { model: 'second', provider: 'configured' }

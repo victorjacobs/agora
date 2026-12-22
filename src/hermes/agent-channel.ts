@@ -70,6 +70,7 @@ export class AgentChannel {
   private modelPersistence = false
   private modelLocalChoice = false
   private requestedModel?: ModelChoice
+  private restoringModel?: { client: AgentClient; choice: ModelChoice }
   private modelRevision = 0
   private modelRestore = 0
   // Dispatched saves can still commit after disposal; later generations must queue behind them.
@@ -248,6 +249,8 @@ export class AgentChannel {
     client.onModelRequested = choice => {
       if (!owns()) return
       previousModel = { ready: this.state.modelReady, model: client.state.model, provider: client.state.provider, error: this.state.modelError }
+      const restoring = this.restoringModel
+      if (restoring?.client === client && restoring.choice.model === choice.model && restoring.choice.provider === choice.provider) return
       this.requestedModel = { ...choice }
       this.modelRevision++; this.modelRestore++
       this.state.modelRestoring = false
@@ -330,7 +333,10 @@ export class AgentChannel {
       if (client.state.settingsError) throw new Error('Model choices unavailable. Retry or pick an available model.')
       const provider = client.state.modelProviders.find(provider => provider.slug === choice.provider)
       if (!provider?.models.includes(choice.model) || provider.authenticated === false || provider.unavailable_models?.includes(choice.model)) throw new Error('Saved model unavailable. Retry or pick an available model.')
-      await client.chooseModel(choice)
+      const request = { client, choice }
+      this.restoringModel = request
+      try { await client.chooseModel(choice) }
+      finally { if (this.restoringModel === request) this.restoringModel = undefined }
       if (!owns()) return
       if (!this.state.modelReady) this.state.modelError = client.state.modelConfirmation ? 'Confirm the saved model below, or pick another model.' : 'Saved model not applied. Retry or pick an available model.'
     } catch (error) {
@@ -726,7 +732,7 @@ export class AgentChannel {
   dispose() {
     this.generation++; this.read++; this.opening++; this.modelRevision++; this.modelRestore++
     this.preparedPersistence = false; this.preparing.clear(); this.localPrepared.clear()
-    this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.modelPersistence = false
+    this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.restoringModel = undefined; this.modelPersistence = false
     this.enabling = undefined; this.failedRoot = undefined; this.recoveryDraft = undefined
     const clients = new Set([...this.state.threads.values(), this.state.root, this.state.recovery])
     clients.forEach(client => client?.dispose())
