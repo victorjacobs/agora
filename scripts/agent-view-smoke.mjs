@@ -313,7 +313,7 @@ try {
         const bounds = element => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
         const sample = () => ({ connected: input.isConnected, same: document.querySelector('#agent-root') === input,
           focused: document.activeElement === input, value: input.value, readonly: input.readOnly, disabled: input.disabled,
-          modelWarnings: [...document.querySelectorAll('.agent-channel > .banner[role="alert"]')].map(element => element.textContent),
+          warnings: [...document.querySelectorAll('.agent-channel > .banner')].map(element => element.textContent),
           input: bounds(input), form: bounds(form), footer: bounds(footer),
           rootStop: Boolean(document.querySelector('.agent-channel .stop')), rootTasks: Boolean(document.querySelector('.agent-channel .pinned-work')) })
         const samples = [], record = () => samples.push(sample())
@@ -348,7 +348,7 @@ try {
       assert.ok(report.samples.length > 4)
       assert.ok(report.samples.every(sample => sample.connected && sample.same), 'Root composer element dropped out during accepted handoff')
       assert.ok(report.samples.every(sample => sample.focused), 'Root composer focus dropped out during accepted handoff')
-      assert.ok(report.samples.every(sample => !sample.modelWarnings.length), 'Normal saved-model restoration flashed an alert')
+      assert.ok(report.samples.every(sample => !sample.warnings.length), 'Normal accepted-send handoff flashed a warning banner')
       for (const stage of ['controller-delayed', 'settings-delayed', 'model-delayed', 'settled', 'next-draft']) {
         const current = report.stages[stage]
         for (const part of ['input', 'form', 'footer']) for (const axis of ['x', 'y', 'width', 'height']) {

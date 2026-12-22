@@ -29,6 +29,31 @@ function fixture(make?: () => ChatClient) {
   cleanup = () => { app.unmount(); host.remove(); channel.dispose() }
   return { state, host, channel, open, active, resize: () => resize([], {} as ResizeObserver) }
 }
+it('keeps routine root setup quiet while retaining actual connection warnings', async () => {
+  const { host, state } = fixture()
+  const child = reactive(initialState())
+  state.root = { state: child, dispose() {}, canSend: () => false, canSteer: () => false } as unknown as ChatClient
+  state.busy = true
+  await nextTick()
+  const input = host.querySelector('#agent-root')
+  for (const connection of ['connecting', 'recovering', 'ready'] as const) {
+    child.connection = connection
+    await nextTick()
+    expect(host.querySelector('.agent-channel > .banner')).toBeNull()
+    expect(host.querySelector('#agent-root')).toBe(input)
+    expect(host.querySelector<HTMLButtonElement>('.agent-channel .send')!.disabled).toBe(true)
+  }
+  for (const connection of ['reconnecting', 'failed', 'expired', 'closed', 'connecting', 'recovering'] as const) {
+    child.connection = connection
+    child.error = 'Fictional connection failure'
+    await nextTick()
+    expect(host.querySelector('.agent-channel > .banner')?.textContent).toContain(child.error)
+  }
+  child.error = ''; child.connection = 'reconnecting'
+  await nextTick()
+  expect(host.querySelector('.agent-channel > .banner')).not.toBeNull()
+})
+
 it('keeps feed metadata stable during cold and warm thread opening without flashing an empty chat', async () => {
   let loading = deferred<void>()
   const child = reactive(initialState())

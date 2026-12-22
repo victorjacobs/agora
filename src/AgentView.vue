@@ -108,7 +108,7 @@ onBeforeUnmount(() => { observer?.disconnect(); resizeObserver?.disconnect(); cl
   <div class="agent-workspace" :class="{ 'agent-thread-open': state.selected }">
     <section class="agent-channel" aria-label="Agent channel">
       <div v-if="state.error" class="banner warning" role="alert"><span>{{ state.error }}</span><button v-if="!state.recovery" :disabled="state.loading" @click="channel.enable()">Retry</button></div>
-      <div v-if="state.root && state.root.state.connection !== 'ready' && !state.error" class="banner warning" role="status"><span>{{ state.root.state.error || 'Connecting to Hermes…' }}</span><button v-if="state.root.state.connection === 'failed'" @click="state.root.connect()">Reconnect</button></div>
+      <div v-if="state.root && state.root.state.connection !== 'ready' && !state.error && (state.root.state.error || !['connecting', 'recovering'].includes(state.root.state.connection))" class="banner warning" role="status"><span>{{ state.root.state.error || 'Connecting to Hermes…' }}</span><button v-if="state.root.state.connection === 'failed'" @click="state.root.connect()">Reconnect</button></div>
       <div v-if="state.recovery" class="agent-recovery">
         <button v-if="state.recovery.state.selected" @click="emit('classic', { id: state.recovery.state.selected, profile: state.recovery.state.profile })">Check in classic chat</button>
         <button v-if="state.recovery.state.selected && state.recoveryKind !== 'unsent'" :disabled="state.busy" @click="channel.recoverMapping()">Recover Agent reference</button>
