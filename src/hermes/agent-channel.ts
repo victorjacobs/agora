@@ -83,6 +83,7 @@ export class AgentChannel {
   private read = 0
   private opening = 0
   private enabling?: Promise<void>
+  private failedRoot?: AgentClient
   private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images'] }
   private reading = ''
   private acknowledgements = new Map<string, number>()
@@ -336,8 +337,19 @@ export class AgentChannel {
       if (owns() && restore === this.modelRestore) this.state.modelError = error instanceof Error ? error.message : 'Saved model unavailable. Retry or pick another model.'
     } finally { if (owns() && restore === this.modelRestore) this.state.modelRestoring = false }
   }
-  private async create() {
+  private async create(root = false, draft?: { draft: string; images: ReturnType<typeof initialState>['images'] }) {
     const client = this.make()
+    if (root) {
+      // Replace an existing owner before awaiting connection, without changing cold-start feed layout.
+      if (draft) { client.state.draft = draft.draft; client.state.images = [...draft.images] }
+      if (this.state.root) this.state.root = client
+      this.failedRoot = undefined
+      this.state.modelReady = false
+      this.state.modelRestoring = false
+      this.state.modelError = ''
+      this.requestedModel = undefined
+      this.modelRestore++
+    }
     const generation = this.generation
     client.onReply = session => {
       if (!this.current(generation) || (session.profile || this.profile) !== this.profile) return
@@ -354,12 +366,19 @@ export class AgentChannel {
       }
       this.onReply(session); this.onChange()
     }
-    await client.start(this.profile)
-    if (!this.current(generation)) { client.dispose(); return client }
     try {
+      await client.start(this.profile)
+      if (!this.current(generation)) { client.dispose(); return client }
       this.assertClient(client)
       if (client.state.connection !== 'ready') throw new Error(client.state.error || 'Connect to Hermes before opening Agent view.')
-    } catch (error) { client.dispose(); throw error }
+    } catch (error) {
+      client.dispose()
+      if (root && this.current(generation) && this.state.root === client) {
+        this.failedRoot = client
+        client.state.connection = 'failed'
+      }
+      throw error
+    }
     return client
   }
   async enable() {
@@ -373,9 +392,10 @@ export class AgentChannel {
     if (!this.key) { this.state.error = 'Agent view requires a verified Hermes login and profile.'; return }
     const generation = this.generation
     await this.refresh()
-    if (!this.current(generation) || !this.state.loaded || this.state.root) return
+    if (!this.current(generation) || !this.state.loaded || this.state.busy || this.state.recovery || this.state.root && this.state.root !== this.failedRoot) return
+    const draft = this.failedRoot?.state
     try {
-      const root = await this.create()
+      const root = await this.create(true, draft)
       if (!this.current(generation)) { root.dispose(); return }
       await this.installRoot(root)
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent connection unavailable.' }
@@ -460,7 +480,7 @@ export class AgentChannel {
     if (slashCommand(root.state.draft.trim())) { this.state.error = 'Run slash commands in a chat or thread. Your root draft is retained.'; return }
     const generation = this.generation, draft = root.state.draft, images = root.state.images
     this.state.busy = true; this.state.error = ''
-    let started = false
+    let started = false, mapped = false
     try {
       this.assertClient(root)
       const verified = await this.api.request<{ scope: string; principal: string; profile: string }>(this.path())
@@ -487,15 +507,15 @@ export class AgentChannel {
       this.state.threads.set(root.state.selected, root)
       await this.map(root, generation, draft)
       if (!this.current(generation)) return
-      this.state.root = undefined
-      const next = await this.create()
+      mapped = true
+      const next = await this.create(true)
       if (!this.current(generation)) { next.dispose(); return }
       await this.installRoot(next)
       if (!this.current(generation)) return
       this.onChange()
     } catch (error) {
       if (!this.current(generation)) return
-      if (started) {
+      if (started && !mapped) {
         this.state.recovery = root
         this.state.recoveryKind = root.state.submission === 'accepted' ? 'mapping' : root.state.submission === 'unknown' ? 'unknown' : 'unsent'
         this.recoveryDraft = { draft, images: [...images] }
@@ -540,8 +560,8 @@ export class AgentChannel {
       if (!this.current(generation)) return
       this.state.threads.set(client.state.selected, client)
       if (this.state.recoveryKind === 'unknown') { client.state.draft = ''; client.state.images = []; client.acknowledgeUncertain() }
-      this.state.recovery = undefined; this.state.recoveryKind = ''; this.recoveryDraft = undefined; this.state.error = ''; this.state.root = undefined
-      const next = await this.create()
+      this.state.recovery = undefined; this.state.recoveryKind = ''; this.recoveryDraft = undefined; this.state.error = ''
+      const next = await this.create(true)
       if (!this.current(generation)) { next.dispose(); return }
       await this.installRoot(next)
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent membership is unavailable.' }
@@ -707,7 +727,7 @@ export class AgentChannel {
     this.generation++; this.read++; this.opening++; this.modelRevision++; this.modelRestore++
     this.preparedPersistence = false; this.preparing.clear(); this.localPrepared.clear()
     this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.modelPersistence = false
-    this.enabling = undefined; this.recoveryDraft = undefined
+    this.enabling = undefined; this.failedRoot = undefined; this.recoveryDraft = undefined
     const clients = new Set([...this.state.threads.values(), this.state.root, this.state.recovery])
     clients.forEach(client => client?.dispose())
     Object.assign(this.state, agentChannelState())

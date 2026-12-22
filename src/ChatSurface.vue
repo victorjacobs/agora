@@ -63,7 +63,7 @@ const displayedApprovals = computed(() => props.state.approvals.filter(approval 
 const actionsDisabled = computed(() => props.disabled || props.state.connection !== 'ready' || props.state.actionPending || props.state.settingsPending)
 function scrollElement() { return inlineScrolling.value ? scrolling.value : transcript.value }
 function trackScroll() { const element = scrollElement(); if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
-async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element) element.scrollTop = element.scrollHeight; following.value = true }
+async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element && element.scrollTop < element.scrollHeight - element.clientHeight) element.scrollTop = element.scrollHeight; following.value = true }
 function visibleHistoryAnchor(element: HTMLElement) {
   const top = element.getBoundingClientRect().top
   const row = [...(transcriptContent.value?.querySelectorAll<HTMLElement>(':scope > .message, :scope > .background-tasks') || [])].find(row => {
@@ -112,8 +112,18 @@ async function send() {
 }
 function keepComposerFocus(event: MouseEvent) { if (composerPointer.matches && composerFocused.value && props.keyboardVisible && event.button === 0 && !(event.currentTarget as HTMLButtonElement).disabled) event.preventDefault() }
 function composerKey(event: KeyboardEvent) { if (event.key === 'Enter' && composerPointer.matches) return; if (slashPicker.value?.keydown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send() } }
-function resizeComposer() { const input = composer.value; if (!input) return; input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 240)}px`; if (props.inlineReply && following.value) void scrollToLatest(false) }
-watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, props.state.running, props.state.activity, ...props.state.tasks.map(task => `${task.key}:${task.status}`), ...(props.inlineReply ? [props.state.images.length, props.state.processError, ...props.state.processes.map(process => `${process.id}:${process.status}`)] : [])], () => { if (following.value) void scrollToLatest(false) }, { flush: 'post' })
+function resizeComposer() {
+  const input = composer.value
+  if (!input) return
+  const height = input.offsetHeight
+  input.style.height = 'auto'
+  input.style.height = `${Math.min(input.scrollHeight, 240)}px`
+  if (props.inlineReply && following.value && input.offsetHeight !== height) void scrollToLatest(false)
+}
+watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, props.state.running, props.state.activity, ...props.state.tasks.map(task => `${task.key}:${task.status}`), ...(props.inlineReply ? [props.state.images.length, props.state.processError, ...props.state.processes.map(process => `${process.id}:${process.status}`)] : [])], (current, previous) => {
+  if (current.length === previous.length && current.every((value, index) => value === previous[index])) return
+  if (following.value) void scrollToLatest(false)
+}, { flush: 'post' })
 watch(() => props.state.selected, () => { following.value = true; void scrollToLatest() })
 watch([() => props.state.draft, composer, () => props.mobile, () => props.inlineReply], resizeComposer, { flush: 'post' })
 watch(following, value => emit('following', value), { flush: 'post' })

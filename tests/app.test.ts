@@ -39,6 +39,64 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('returns to an already selected chat without resuming it or disturbing the draft', async () => {
+    const { host, client } = mountApp()
+    client.state.sessions = [{ id: 'stored', title: 'Current chat', profile: 'work' }]
+    client.state.draft = 'Keep editing this draft'
+    const open = vi.spyOn(client, 'open').mockResolvedValue()
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('.rail-settings')!.click()
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('.session-row > .session')!.click()
+    await nextTick()
+    expect(open).not.toHaveBeenCalled()
+    expect(client.state.draft).toBe('Keep editing this draft')
+    expect(host.querySelector<HTMLTextAreaElement>('#prompt')!.value).toBe('Keep editing this draft')
+    vi.spyOn(AgentChannel.prototype, 'releaseForClassic').mockReturnValueOnce({ id: 'stored', profile: 'work' })
+    host.querySelector<HTMLButtonElement>('.session-row > .session')!.click()
+    expect(open).toHaveBeenCalledExactlyOnceWith('stored', 'work')
+    expect(client.state.uncertain).toBe(true)
+    open.mockClear()
+    client.state.profile = 'other'
+    host.querySelector<HTMLButtonElement>('.session-row > .session')!.click()
+    expect(open).toHaveBeenCalledExactlyOnceWith('stored', 'work')
+  })
+
+  it('keeps background chat refresh quiet in sidebar and switcher but shows explicit pagination', async () => {
+    const { host, client } = mountApp()
+    Object.assign(client.state, { sessions: [{ id: 'stored', title: 'Fictional chat', profile: 'work' }], sessionsOffset: 20, total: 60 })
+    let resolve!: (page: { sessions: typeof client.state.sessions; total: number; offset: number; limit: number }) => void
+    const sessions = vi.spyOn(HermesApi.prototype, 'sessions').mockImplementation(() => new Promise(done => { resolve = done }))
+    await nextTick()
+    const button = host.querySelector<HTMLButtonElement>('.load-more')!
+    const switcherButton = host.querySelector<HTMLButtonElement>('.switcher-more')!
+    const refreshing = client.refreshSessions()
+    await nextTick()
+    expect(button.textContent).toBe('Load more chats')
+    expect(switcherButton.textContent).toBe('Load more chats')
+    expect(button.disabled).toBe(false)
+    expect(switcherButton.disabled).toBe(false)
+    expect(host.querySelector('.switcher-notice[role="status"]')).toBeNull()
+    resolve({ sessions: client.state.sessions, total: 60, offset: 0, limit: 20 })
+    await refreshing; await nextTick()
+    expect(host.querySelector('.load-more')).toBe(button)
+    expect(host.querySelector('.switcher-more')).toBe(switcherButton)
+    const more = client.refreshSessions(true)
+    await nextTick()
+    expect(button.textContent).toBe('Loading…')
+    expect(switcherButton.textContent).toBe('Loading…')
+    expect(button.disabled).toBe(true)
+    expect(switcherButton.disabled).toBe(true)
+    expect(host.querySelector('.switcher-notice[role="status"]')).toBeNull()
+    resolve({ sessions: [{ id: 'older', title: 'Fictional older chat', profile: 'work' }], total: 60, offset: 20, limit: 20 })
+    await more; await nextTick()
+    expect(sessions).toHaveBeenLastCalledWith(undefined, 20)
+    expect(button.textContent).toBe('Load more chats')
+    expect(switcherButton.textContent).toBe('Load more chats')
+  })
+
   it.each(['/?view=memory', '/?view=memory&session=stored'])('normalizes the retired Memory URL %s without mounting a memory workspace', async url => {
     window.history.replaceState(null, '', url)
     const { host } = mountApp()
@@ -495,7 +553,9 @@ describe('chat interface', () => {
     const saved = [...sheet.querySelectorAll<HTMLButtonElement>('.session-row .session')].find(button => button.textContent?.includes('Saved chat'))!
     saved.click()
     await nextTick()
-    expect(reopen).toHaveBeenCalledWith('stored', 'work')
+    expect(reopen).not.toHaveBeenCalled()
+    expect(sheet.open).toBe(false)
+    expect(host.querySelector('.conversation-heading h1')?.textContent).toBe('Synthetic conversation')
     expect(client.state.draft).toBe('Retain this')
     expect(client.state.images).toHaveLength(1)
     expect([client.state.selected, client.state.runtime, client.state.profile]).toEqual(['stored', 'runtime', 'work'])

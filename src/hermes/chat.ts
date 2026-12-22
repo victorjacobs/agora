@@ -44,6 +44,7 @@ export function initialState() {
     total: 0,
     sessionsOffset: 0,
     listLoading: false,
+    listMoreLoading: false,
     selected: '',
     runtime: '',
     profile: undefined as string | undefined,
@@ -104,6 +105,7 @@ export class ChatClient {
   private connectionGeneration = 0
   private searchTimer?: ReturnType<typeof setTimeout>
   private searchGeneration = 0
+  private listRequest?: { current: () => boolean; scopeCurrent: () => boolean; finished: Promise<void>; finish: () => void }
   private retryTimer?: ReturnType<typeof setTimeout>
   private activeTimer?: ReturnType<typeof setInterval>
   private activeRequestGeneration?: number
@@ -168,6 +170,7 @@ export class ChatClient {
       finishReasoning(this.state.messages)
       this.clearCompression()
       this.connectionGeneration++
+      this.resetListRequest()
       this.selectionGeneration++
       this.recovering = false
       if (code === 1008 || code === 4401) {
@@ -212,6 +215,7 @@ export class ChatClient {
     this.clearCompression()
     this.stopped = true
     this.connectionGeneration++
+    this.resetListRequest()
     this.selectionGeneration++
     clearTimeout(this.retryTimer)
     clearTimeout(this.searchTimer)
@@ -226,6 +230,7 @@ export class ChatClient {
     clearTimeout(this.retryTimer)
     clearInterval(this.activeTimer)
     const connectionGeneration = ++this.connectionGeneration
+    this.resetListRequest()
     this.processRequests.clear()
     this.processVerified.clear()
     this.selectionGeneration++
@@ -370,24 +375,61 @@ export class ChatClient {
     this.retryTimer = setTimeout(() => { void this.connect() }, delay)
   }
 
-  async refreshSessions(more = false) {
-    if (this.options.isolated) return
-    if (this.state.listLoading) return
+  private resetListRequest() {
+    this.listRequest?.finish()
+    this.listRequest = undefined
+    this.state.listLoading = false
+    this.state.listMoreLoading = false
+  }
+
+  async refreshSessions(more = false): Promise<void> {
+    if (this.options.isolated || this.stopped) return
+    const previous = this.listRequest
+    if (previous?.current()) {
+      if (more && !this.state.listMoreLoading) {
+        this.state.listMoreLoading = true
+        await previous.finished
+        if (previous.scopeCurrent()) return this.refreshSessions(true)
+      }
+      return
+    }
     const connectionGeneration = this.connectionGeneration
+    const { endpoint, principal, launchProfile } = this.state
+    const profile = this.configuredProfile
+    const scopeCurrent = () => !this.stopped && connectionGeneration === this.connectionGeneration && profile === this.configuredProfile
+      && endpoint === this.state.endpoint && principal === this.state.principal && launchProfile === this.state.launchProfile
+    let finish!: () => void
+    const finished = new Promise<void>(resolve => { finish = resolve })
+    const request = { current: (): boolean => this.listRequest === request && scopeCurrent(), scopeCurrent, finished, finish }
+    this.listRequest = request
+    const offset = more ? this.state.sessionsOffset : 0
+    const end = more ? offset : this.state.sessionsOffset
     this.state.listLoading = true
+    this.state.listMoreLoading = more
     this.state.listError = ''
     try {
-      const page = await this.api.sessions(this.configuredProfile, more ? this.state.sessionsOffset : 0)
-      if (this.stopped || connectionGeneration !== this.connectionGeneration) return
-      if (Object.values(page.storage || {}).includes('corrupt')) throw new Error('Hermes session storage is unavailable.')
-      this.state.sessions = more ? [...this.state.sessions, ...page.sessions.filter(row => !this.state.sessions.some(existing => existing.id === row.id))] : page.sessions
-      this.state.sessionsOffset = (page.offset ?? (more ? this.state.sessionsOffset : 0)) + (page.limit ?? 20)
-      this.state.total = page.total
+      let next = offset
+      let total = this.state.total
+      const rows: SessionRow[] = []
+      do {
+        const page = await this.api.sessions(profile, next)
+        if (!request.current()) return
+        if (Object.values(page.storage || {}).includes('corrupt')) throw new Error('Hermes session storage is unavailable.')
+        rows.push(...page.sessions)
+        const cursor = (page.offset ?? next) + (page.limit ?? 20)
+        if (cursor <= next) throw new Error('Hermes returned an invalid chat list cursor.')
+        next = cursor
+        total = page.total
+      } while (!more && next < end && next < total)
+      const sessions = more ? [...this.state.sessions, ...rows] : rows
+      this.state.sessions = sessions.filter((row, index) => sessions.findIndex(existing => existing.id === row.id && existing.profile === row.profile) === index)
+      this.state.sessionsOffset = next
+      this.state.total = total
       void this.refreshActiveSessions()
     } catch (error) {
-      if (this.stopped || connectionGeneration !== this.connectionGeneration) return
+      if (!request.current()) return
       if (!this.handleAuth(error)) this.state.listError = errorMessage(error)
-    } finally { this.state.listLoading = false }
+    } finally { request.finish(); if (request.current()) this.resetListRequest() }
   }
 
   private applyModelInfo(info: SessionModelInfo) {
@@ -1710,6 +1752,7 @@ export class ChatClient {
     clearTimeout(this.retryTimer)
     clearInterval(this.activeTimer)
     this.connectionGeneration++
+    this.resetListRequest()
     this.selectionGeneration++
     this.gateway.close()
     this.state.connection = 'expired'

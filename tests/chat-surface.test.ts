@@ -34,6 +34,35 @@ function mount(inlineReply = false, mobile = false) {
 }
 function resized() { observers.forEach(observer => observer.callback([], {} as ResizeObserver)) }
 
+it('does not snap a typing reader to the bottom when an unchanged background roster is replaced', async () => {
+  const view = mount()
+  await settle()
+  view.element.scrollTop = 540
+  view.element.dispatchEvent(new Event('scroll'))
+  const input = view.host.querySelector<HTMLTextAreaElement>('textarea')!
+  input.focus()
+  view.state.draft = 'An unsent draft'
+  await settle()
+  view.state.tasks = [...view.state.tasks]
+  await settle()
+  expect(view.element.scrollTop).toBe(540)
+  expect(document.activeElement).toBe(input)
+  expect(input.value).toBe('An unsent draft')
+  view.state.messages.at(-1)!.text += ' A genuine streamed update.'
+  await settle()
+  expect(view.element.scrollTop).toBe(1000)
+})
+
+it('does not snap an inline thread to the bottom when typing does not change composer height', async () => {
+  const view = mount(true)
+  await settle()
+  view.element.scrollTop = 540
+  view.element.dispatchEvent(new Event('scroll'))
+  view.state.draft = 'Typing on the same line'
+  await settle()
+  expect(view.element.scrollTop).toBe(540)
+})
+
 it.each([{ movement: 0, native: false }, { movement: 30, native: false }, { movement: 0, native: true }])('anchors older history independently of tail growth (pending movement=$movement, native anchoring=$native)', async scenario => {
   const view = mount()
   await settle()

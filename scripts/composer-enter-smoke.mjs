@@ -7,6 +7,7 @@ const executablePath = process.env.AGORA_BROWSER_PATH
 if (!executablePath) throw new Error('Set AGORA_BROWSER_PATH to an installed Chromium browser.')
 const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 const devices = [
+  { name: 'desktop-refresh', viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false },
   { name: 'tablet-landscape', viewport: { width: 1180, height: 820 }, isMobile: true, hasTouch: true },
   { name: 'narrow-desktop', viewport: { width: 390, height: 844 }, isMobile: false, hasTouch: false },
 ]
@@ -29,7 +30,10 @@ try {
       else if (path === '/api/agora/push') result = { configured: false }
       else if (path === '/api/sessions/composer') result = { id: 'composer', title: 'Fictional composer chat', profile: 'work', pinned: false }
       else if (path === '/api/sessions') result = { sessions: [{ id: 'composer', title: 'Fictional composer chat', profile: 'work' }], total: 1 }
-      else if (path === '/api/sessions/composer/messages') result = { session_id: 'composer', profile: 'work', messages: [], pagination: { returned: 0, offset: 0, limit: 50 } }
+      else if (path === '/api/sessions/composer/messages') {
+        const messages = name === 'desktop-refresh' ? Array.from({ length: 40 }, (_, index) => ({ id: index + 1, role: index % 2 ? 'assistant' : 'user', content: `Fictional stable history row ${index}: preserve the reader's position during background refresh.` })) : []
+        result = { session_id: 'composer', profile: 'work', messages, pagination: { returned: messages.length, offset: 0, limit: 50 } }
+      }
       else throw new Error(`Unexpected fixture API: ${path}`)
       await route.fulfill({ json: result })
     })
@@ -53,6 +57,32 @@ try {
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?session=composer`)
     const input = page.locator('#prompt')
     const send = page.locator('.composer .send')
+    if (name === 'desktop-refresh') {
+      await input.fill('Typing without growing the composer')
+      await page.waitForFunction(() => !document.querySelector('.composer .send').disabled)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.evaluate(() => {
+        const transcript = document.querySelector('.transcript')
+        transcript.scrollTop = transcript.scrollHeight - transcript.clientHeight - 60
+        transcript.dispatchEvent(new Event('scroll'))
+        const row = transcript.querySelector('.message:last-child')
+        window.refreshSamples = []
+        window.stopRefreshSamples = false
+        function sample() {
+          window.refreshSamples.push({ top: row.getBoundingClientRect().top, scroll: transcript.scrollTop, height: transcript.clientHeight })
+          if (!window.stopRefreshSamples) requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+      })
+      const polls = calls.filter(call => call.method === 'subagent.list').length
+      await input.pressSequentially('.......', { delay: 900 })
+      const samples = await page.evaluate(() => { window.stopRefreshSamples = true; return window.refreshSamples })
+      const movement = Math.max(...samples.map(sample => sample.top)) - Math.min(...samples.map(sample => sample.top))
+      assert.ok(calls.filter(call => call.method === 'subagent.list').length > polls, 'A real background poll occurred while typing')
+      console.log(JSON.stringify({ device: name, idleRefreshMovement: movement, frames: samples.length }))
+      assert.ok(movement <= 1, `Unchanged background refresh moved the chat by ${movement}px while typing`)
+      assert.equal(await input.inputValue(), 'Typing without growing the composer.......')
+    }
     await input.fill('First line')
     await send.waitFor()
     await page.waitForFunction(() => !document.querySelector('.composer .send').disabled)

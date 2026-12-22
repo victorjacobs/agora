@@ -14,6 +14,7 @@ const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
 const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
 const errors = [], calls = [], captures = []
 let historyGate
+let rootHandoffGate
 const now = Date.now()
 function fixtureTimestamp(id, rowId) {
   if (id !== 'classic') return now / 1000 - 3600 + rowId * 30
@@ -85,7 +86,10 @@ try {
       let result
       if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid/hermes' }
       else if (path === '/api/status') result = { auth_required: true }
-      else if (path === '/api/auth/me') result = { user_id: 'fictional-operator', provider: 'fixture', org_id: null, display_name: 'Fictional operator' }
+      else if (path === '/api/auth/me') {
+        if (rootHandoffGate?.armed && !rootHandoffGate.authEntered) { rootHandoffGate.authEntered = true; await rootHandoffGate.auth }
+        result = { user_id: 'fictional-operator', provider: 'fixture', org_id: null, display_name: 'Fictional operator' }
+      }
       else if (path === '/api/profiles/active') result = { current: 'work' }
       else if (path === '/api/agora/push') result = { configured: false }
       else if (path === '/api/agora/agent') {
@@ -116,6 +120,7 @@ try {
           let entry = references.find(row => row.id === id)
           if (!entry) { entry = { id, order: ++order, created: now }; references.push(entry) }
           preparedIds.delete(id)
+          if (rootHandoffGate) rootHandoffGate.armed = true
           result = { scope, principal, profile: 'work', entry }
         } else {
           const before = Number(url.searchParams.get('before'))
@@ -146,7 +151,7 @@ try {
     })
     await context.routeWebSocket('**/api/ws', ws => {
       ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: false } } }))
-      ws.onMessage(raw => {
+      ws.onMessage(async raw => {
         const call = JSON.parse(String(raw)); calls.push(call)
         let result = {}
         if (call.method === 'session.active_list') result = { sessions: [...rows].map(([id, row]) => ({ id: `runtime-${id}`, session_key: id, profile: 'work', status: row.running ? 'working' : 'idle' })) }
@@ -177,6 +182,7 @@ try {
           const id = call.params.session_id?.replace('runtime-', '')
           result = { model: rows.get(id)?.messages.length ? sessionModels.get(id) || 'gpt-6.1' : 'gpt-6.1', provider: 'fixture', providers: [{ slug: 'fixture', name: 'Fictional provider', authenticated: true, models: ['gpt-6.1', 'fixture-review', 'fixture-guarded'] }] }
           inventoryModels.set(call.params.session_id, result.model)
+          if (rootHandoffGate?.authEntered) { rootHandoffGate.settingsEntered = true; await rootHandoffGate.settings }
         }
         else if (call.method === 'config.get') result = { value: 'high' }
         else if (call.method === 'config.set') {
@@ -271,6 +277,93 @@ try {
     if (name === 'desktop-agent-split') assert.ok(Math.abs(composers.find(composer => composer.id === 'agent-root').height - captures[0].composers[0].height) < 1, 'Classic and Agent use the same compact composer height')
     captures.push({ path, viewport: page.viewportSize(), sha256: createHash('sha256').update(bytes).digest('hex'), composers, messageIndent, turnSpacing, steerLayout, turnTimes, feedLinks, userColors })
   }
+  async function checkRootHandoff() {
+    modelPreferenceEnabled = true
+    modelPreference = { model: 'fixture-review', provider: 'fixture' }
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: 'reduce' })
+    context.setDefaultTimeout(5000)
+    await fixture(context)
+    const probe = await context.newPage()
+    probe.on('pageerror', error => errors.push(error.message))
+    let releaseAuth, releaseSettings
+    const report = { data: 'Fictional fail-closed fixtures; actual Vue App in Chromium, not physical iOS.', stages: {} }
+    const waitForGate = async field => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (rootHandoffGate[field]) return
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      throw new Error(`Root handoff did not enter ${field}`)
+    }
+    const snapshot = async name => {
+      await probe.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      report.stages[name] = await probe.evaluate(() => window.rootContinuity.sample())
+      await probe.screenshot({ path: resolve(output, `root-handoff-${name}.png`) })
+    }
+    try {
+      await probe.goto(`${origin}/?view=agent`)
+      await probe.waitForFunction(() => {
+        const select = document.querySelector('.agent-channel select[aria-label="Model"]')
+        return select?.value === JSON.stringify(['fixture', 'fixture-review']) && !select.disabled
+      })
+      await probe.locator('#agent-root').fill('Fictional independent ask: keep the composer mounted.')
+      await probe.locator('#agent-root').focus()
+      await probe.evaluate(() => {
+        const input = document.querySelector('#agent-root'), footer = input.closest('.composer-footer'), form = input.closest('form')
+        const bounds = element => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
+        const sample = () => ({ connected: input.isConnected, same: document.querySelector('#agent-root') === input,
+          focused: document.activeElement === input, value: input.value, readonly: input.readOnly, disabled: input.disabled,
+          input: bounds(input), form: bounds(form), footer: bounds(footer),
+          rootStop: Boolean(document.querySelector('.agent-channel .stop')), rootTasks: Boolean(document.querySelector('.agent-channel .pinned-work')) })
+        const samples = [], record = () => samples.push(sample())
+        const observer = new MutationObserver(record)
+        observer.observe(document.querySelector('.agent-channel'), { childList: true, subtree: true })
+        let frame
+        const tick = () => { record(); frame = requestAnimationFrame(tick) }; tick()
+        window.rootContinuity = { sample, stop: () => { observer.disconnect(); cancelAnimationFrame(frame); return samples } }
+      })
+      await snapshot('before')
+      rootHandoffGate = { auth: new Promise(resolve => { releaseAuth = resolve }), settings: new Promise(resolve => { releaseSettings = resolve }) }
+      await probe.keyboard.press('Enter')
+      await waitForGate('authEntered')
+      const accepted = references.at(-1).id
+      event(accepted, 'subagent.start', { subagent_id: 'handoff-worker', goal: 'Fictional offscreen work', model: 'fixture-review' })
+      await snapshot('controller-delayed')
+      releaseAuth()
+      await waitForGate('settingsEntered')
+      await snapshot('settings-delayed')
+      releaseSettings()
+      await probe.waitForFunction(() => !document.querySelector('#agent-root')?.readOnly && document.querySelector('.agent-channel select[aria-label="Model"]')?.value === JSON.stringify(['fixture', 'fixture-review']))
+      await snapshot('settled')
+      await probe.locator('#agent-root').fill('A separate next draft.')
+      await snapshot('next-draft')
+      report.samples = await probe.evaluate(() => window.rootContinuity.stop())
+      report.promptCount = calls.filter(call => call.method === 'prompt.submit').length
+      report.errors = [...errors]
+      assert.deepEqual(errors, [])
+      assert.ok(report.samples.length > 4)
+      assert.ok(report.samples.every(sample => sample.connected && sample.same), 'Root composer element dropped out during accepted handoff')
+      assert.ok(report.samples.every(sample => sample.focused), 'Root composer focus dropped out during accepted handoff')
+      for (const stage of ['controller-delayed', 'settings-delayed', 'settled', 'next-draft']) {
+        const current = report.stages[stage]
+        for (const part of ['input', 'form', 'footer']) for (const axis of ['x', 'y', 'width', 'height']) {
+          assert.ok(Math.abs(current[part][axis] - report.stages.before[part][axis]) < 1, `${stage} ${part}.${axis} moved`)
+        }
+        assert.equal(current.rootStop || current.rootTasks, false, 'Accepted thread foreground work leaked into the next root')
+      }
+      assert.equal(report.stages.settled.value, '', 'Accepted ask must not replay into the next draft')
+      assert.equal(report.stages['next-draft'].value, 'A separate next draft.')
+      assert.equal(rows.get(accepted).messages.length, 1)
+    } finally {
+      releaseAuth?.(); releaseSettings?.()
+      await writeFile(resolve(output, 'root-handoff.json'), JSON.stringify(report, null, 2))
+      rootHandoffGate = undefined
+      await context.close()
+    }
+  }
+  if (process.env.AGORA_ROOT_HANDOFF_ONLY === '1') {
+    await checkRootHandoff()
+    console.log(`Root handoff passed: ${resolve(output, 'root-handoff.json')}`)
+  } else {
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(desktop)
   const page = await desktop.newPage(); page.on('pageerror', error => errors.push(error.message))
@@ -888,4 +981,6 @@ try {
   assert.deepEqual(errors, [])
   const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic deep links/drafts and ordinary Main unchanged; confirmed Agent members stay hidden in ordinary lists; explicit Open chat remains available', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'Chat/Agent navigation preserves running work and membership', 'fresh root defaults to Agent; legacy false preference ignored; removed Experimental checkbox absent', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))
+  await checkRootHandoff()
+  }
 } finally { await browser?.close(); await server.close() }

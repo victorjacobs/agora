@@ -215,6 +215,101 @@ describe('chat recovery and session ownership', () => {
     expect(state.endpoint).toBe('https://actual.test')
     chat.dispose()
   })
+  it('lets reconnect own list loading while an obsolete request settles', async () => {
+    const { chat, api, state } = setup()
+    await chat.start('work')
+    const obsolete = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    const replacement = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    vi.mocked(api.sessions).mockClear().mockImplementationOnce(() => obsolete.promise).mockImplementationOnce(() => replacement.promise)
+    const oldRefresh = chat.refreshSessions(true)
+    const reconnect = chat.connect()
+    await vi.waitFor(() => expect(api.sessions).toHaveBeenCalledTimes(2))
+    expect(state.listLoading).toBe(true)
+    expect(state.listMoreLoading).toBe(false)
+    obsolete.reject(new HttpError(401, 'Obsolete account expired'))
+    await oldRefresh
+    expect(state.listLoading).toBe(true)
+    expect(state.connection).toBe('recovering')
+    replacement.resolve({ sessions: [{ id: 'replacement', profile: 'work' }], offset: 0, limit: 20, total: 1 })
+    await reconnect
+    expect(state.sessions.map(row => row.id)).toEqual(['replacement'])
+    expect(state.listLoading).toBe(false)
+    expect(state.connection).toBe('ready')
+    chat.dispose()
+  })
+
+  it.each(['principal', 'endpoint', 'launchProfile'] as const)('rejects list settlement and cleanup from the old %s', async field => {
+    const { chat, api, state } = setup()
+    await chat.start('work')
+    const obsolete = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    const replacement = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    vi.mocked(api.sessions).mockClear().mockImplementationOnce(() => obsolete.promise).mockImplementationOnce(() => replacement.promise)
+    const oldRefresh = chat.refreshSessions(true)
+    state[field] += '-replacement'
+    const newRefresh = chat.refreshSessions()
+    expect(api.sessions).toHaveBeenCalledTimes(2)
+    obsolete.resolve({ sessions: [{ id: 'obsolete', profile: 'work' }], offset: 20, limit: 20, total: 41 })
+    await oldRefresh
+    expect(state.sessions.map(row => row.id)).toEqual(['a', 'b'])
+    expect(state.listLoading).toBe(true)
+    replacement.resolve({ sessions: [{ id: 'replacement', profile: 'work' }], offset: 0, limit: 20, total: 1 })
+    await newRefresh
+    expect(state.sessions.map(row => row.id)).toEqual(['replacement'])
+    expect(state.listLoading).toBe(false)
+    chat.dispose()
+  })
+
+  it('refreshes the loaded server window without resetting pagination', async () => {
+    const { chat, api, state } = setup()
+    const rows = Array.from({ length: 60 }, (_, i) => ({ id: `recent-${i}`, profile: 'work', title: `Chat ${i}` }))
+    vi.mocked(api.sessions).mockImplementation(async (_profile, offset = 0) => ({ sessions: rows.slice(offset, offset + 20), total: rows.length, offset, limit: 20 }))
+    await chat.refreshSessions()
+    await chat.refreshSessions(true)
+    const pending = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    vi.mocked(api.sessions).mockImplementationOnce(() => pending.promise)
+    const refreshing = chat.refreshSessions()
+    expect(state.listMoreLoading).toBe(false)
+    expect(state.sessions).toHaveLength(40)
+    pending.resolve({ sessions: rows.slice(0, 20).map(row => ({ ...row, title: 'Updated title' })), total: 60, offset: 0, limit: 20 })
+    await refreshing
+    expect(state.sessions).toHaveLength(40)
+    expect(state.sessions[0]?.title).toBe('Updated title')
+    expect(state.sessionsOffset).toBe(40)
+    await chat.refreshSessions(true)
+    expect(api.sessions).toHaveBeenLastCalledWith(undefined, 40)
+    chat.dispose()
+  })
+
+  it('queues an explicit next page behind a quiet refresh instead of dropping the click', async () => {
+    const { chat, api, state } = setup()
+    await chat.start('work')
+    const page = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    vi.mocked(api.sessions).mockClear().mockImplementationOnce(() => page.promise)
+    const refreshing = chat.refreshSessions()
+    const more = chat.refreshSessions(true)
+    expect(state.listMoreLoading).toBe(true)
+    page.resolve({ sessions: [{ id: 'first', profile: 'work' }], offset: 0, limit: 20, total: 60 })
+    await refreshing; await more
+    expect(api.sessions).toHaveBeenLastCalledWith('work', 20)
+    expect(state.listMoreLoading).toBe(false)
+    chat.dispose()
+  })
+
+  it('cancels a queued next page when the owning client is disposed', async () => {
+    const { chat, api, state } = setup()
+    await chat.start('work')
+    const page = deferred<Awaited<ReturnType<HermesApi['sessions']>>>()
+    vi.mocked(api.sessions).mockClear().mockImplementationOnce(() => page.promise)
+    const refreshing = chat.refreshSessions()
+    const more = chat.refreshSessions(true)
+    chat.dispose()
+    await more
+    expect(state.listMoreLoading).toBe(false)
+    page.resolve({ sessions: [], offset: 0, limit: 20, total: 0 })
+    await refreshing
+    expect(api.sessions).toHaveBeenCalledOnce()
+  })
+
   it('advances the server window rather than counting native pin backfill', async () => {
     const { chat, api, state } = setup()
     const recent = Array.from({ length: 20 }, (_, i) => ({ id: `recent-${i}`, profile: 'work' }))

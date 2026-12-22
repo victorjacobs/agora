@@ -420,6 +420,78 @@ function fixture(configure?: (client: ChatClient) => void) {
   channel.scope('https://hermes.test', 'alice', 'work')
   return { state, api, clients, channel }
 }
+it('keeps a fresh root mounted through delayed controller and model restoration without sharing the accepted thread', async () => {
+  const starting = deferred<void>(), settings = deferred<void>()
+  let serial = 0
+  const { state, channel, api, clients } = fixture(client => {
+    if (++serial !== 2) return
+    vi.mocked(client.start).mockImplementation(() => starting.promise)
+    vi.mocked(client.refreshSettings).mockImplementation(async () => {
+      await settings.promise
+      client.state.modelProviders = [{ slug: 'configured', name: 'Configured', models: ['second'] }]
+    })
+  })
+  const choice = { model: 'second', provider: 'configured' }
+  vi.mocked(api.request).mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    if (body?.action === 'model') return { scope, principal: 'alice', profile: 'work', modelPreference: choice }
+    if (body?.id) return { scope, principal: 'alice', profile: 'work', entry: { id: body.id, order: 1, created: 1 } }
+    return snapshot([], { modelPreference: choice })
+  })
+  await channel.enable()
+  const accepted = state.root!
+  accepted.state.draft = 'One accepted ask'
+  const launch = channel.launch()
+  await vi.waitFor(() => expect(clients).toHaveLength(2))
+  expect(state.root).toBe(clients[1])
+  expect(state.root).not.toBe(accepted)
+  expect(state.threads.get(accepted.state.selected)).toBe(accepted)
+  expect(state.root!.state).toMatchObject({ draft: '', running: false, runtime: '', selected: '', uncertain: false })
+  expect(state.modelReady).toBe(false)
+  expect(state.busy).toBe(true)
+  await channel.launch()
+  expect(accepted.send).toHaveBeenCalledOnce()
+  starting.resolve()
+  await vi.waitFor(() => expect(state.modelRestoring).toBe(true))
+  state.root!.state.draft = 'Separate next draft'
+  accepted.state.draft = 'Thread-only draft'
+  settings.resolve()
+  await launch
+  expect(state.root!.state.draft).toBe('Separate next draft')
+  expect(state.root!.chooseModel).toHaveBeenCalledExactlyOnceWith(choice)
+  expect(state.root!.send).not.toHaveBeenCalled()
+  expect(state.modelReady).toBe(true)
+  expect(state.busy).toBe(false)
+})
+
+it('retries only the next root after a mapped ask when its replacement connection fails', async () => {
+  let serial = 0
+  const { state, channel, clients, api } = fixture(client => {
+    if (++serial === 2) vi.mocked(client.start).mockRejectedValue(new Error('Replacement unavailable'))
+  })
+  await channel.enable()
+  const accepted = state.root!
+  accepted.state.draft = 'Accepted exactly once'
+  await channel.launch()
+  expect(state.entries).toHaveLength(1)
+  expect(state.recovery).toBeUndefined()
+  expect(state.error).toBe('Replacement unavailable')
+  expect(state.root).toBe(clients[1])
+  expect(state.root!.state.connection).toBe('failed')
+  expect(state.modelReady).toBe(false)
+  state.root!.state.draft = 'Retain the next draft through retry'
+  vi.mocked(api.request).mockClear()
+  await channel.enable()
+  expect(state.root).toBe(clients[2])
+  expect(state.root!.state.draft).toBe('Retain the next draft through retry')
+  expect(state.modelReady).toBe(true)
+  expect(state.error).toBe('')
+  expect(accepted.send).toHaveBeenCalledOnce()
+  expect(state.threads.get(accepted.state.selected)).toBe(accepted)
+  expect(api.request).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }))
+  expect(clients[1]!.dispose).toHaveBeenCalled()
+})
+
 it('restores a saved model before launch and on the next root without changing opened threads', async () => {
   const { state, channel, api, clients } = fixture()
   const choice = { model: 'second', provider: 'configured' }

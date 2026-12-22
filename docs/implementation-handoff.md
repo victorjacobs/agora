@@ -86,6 +86,18 @@ quoted result delimiters, reconnect, navigation and exact stored placement.
 
 ## Layout and scroll stability
 
+Accepted Agent asks hand off to a fresh root owner without unmounting the existing
+composer; delayed connection/model setup remains readonly and does not display
+the accepted thread's Stop/tasks or replay its draft. A failed replacement retries
+only the next root, not the already mapped ask. Cold startup keeps its existing
+feed layout. Background chat-list refresh retains the loaded server window and
+uses a separate explicit-pagination indicator, so sidebar/switcher labels stay
+steady. Scope/connection replacement invalidates pending list settlement and
+cleanup. Returning to the selected chat does not resume it again or clear drafts.
+Unchanged task/process roster snapshots do not trigger transcript scrolling;
+same-height inline typing likewise preserves the reader's position. Genuine
+content/layout growth still follows the latest reply when following is enabled.
+
 Agent-feed prepends retain the current visible ask rather than showing the new
 page's first row. Keep that reading anchor through late preview expansion above
 it; a new placeholder entering the viewport is not a new reader selection.

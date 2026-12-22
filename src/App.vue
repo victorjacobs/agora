@@ -251,7 +251,9 @@ function selectSession(session: SessionRow) {
   view.value = 'chat'
   if (agent.enabled) updateAgentURL(false)
   closeSidebar()
-  void chat.open(session.id, session.profile || import.meta.env.VITE_HERMES_PROFILE || undefined)
+  const profile = session.profile || import.meta.env.VITE_HERMES_PROFILE || undefined
+  if (!handoff && !agentChannel.isMember(session) && state.selected === session.id && state.profile === profile && ['ready', 'recovering'].includes(state.connection)) return
+  void chat.open(session.id, profile)
 }
 
 function showDialog(kind: 'rename' | 'delete') {
@@ -394,7 +396,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
             </span>
           </button><ConversationPin :pinned="pins.isPinned(session)" :disabled="state.connection !== 'ready' || pins.isBusy(session)" :pending="pins.isBusy(session)" @toggle="pins.toggle(session)" /></div>
         </section>
-        <button v-if="!searching && state.sessionsOffset < state.total" class="load-more" :disabled="state.listLoading" @click="chat.refreshSessions(true)">{{ state.listLoading ? 'Loading…' : 'Load more chats' }}</button>
+        <button v-if="!searching && state.sessionsOffset < state.total" class="load-more" :disabled="state.listMoreLoading" @click="chat.refreshSessions(true)">{{ state.listMoreLoading ? 'Loading…' : 'Load more chats' }}</button>
         <p v-if="searching && state.searchResults.length === 100" class="search-limit">Showing up to 100 matches. Refine your search for more.</p>
       </nav>
       </div>
@@ -440,7 +442,7 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <ChatSurface v-if="view !== 'agent'" v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @focus="composerFocused = true" @blur="composerFocused = false" />
     </main>
 
-    <ConversationSwitcher ref="switcher" :sessions="visibleSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => chat.hasUnreadReply(session)" :is-pinned="pins.isPinned" :query="state.searchQuery" :loading="searching ? state.searchLoading : state.listLoading" :error="state.searchError || state.listError" :selected="state.selected" :limited="searching && state.searchResults.length >= 100" :has-more="state.sessionsOffset < state.total" :more-loading="state.listLoading" @search="chat.searchConversations($event)" @select="selectSession" @close="closeSwitcher" @retry="searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="chat.refreshSessions(true)" />
+    <ConversationSwitcher ref="switcher" :sessions="visibleSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => chat.hasUnreadReply(session)" :is-pinned="pins.isPinned" :query="state.searchQuery" :loading="searching ? state.searchLoading : state.listLoading && state.sessionsOffset === 0" :error="state.searchError || state.listError" :selected="state.selected" :limited="searching && state.searchResults.length >= 100" :has-more="state.sessionsOffset < state.total" :more-loading="state.listMoreLoading" @search="chat.searchConversations($event)" @select="selectSession" @close="closeSwitcher" @retry="searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="chat.refreshSessions(true)" />
     <dialog ref="dialog" @cancel="mutationPending && $event.preventDefault()">
       <form @submit.prevent="mutate">
         <h2>{{ dialogKind === 'rename' ? 'Rename chat' : 'Delete chat?' }}</h2>
