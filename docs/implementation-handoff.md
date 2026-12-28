@@ -1,5 +1,19 @@
 # Implementation handoff
 
+## Post / Projects supersession
+
+The production Vue shell now implements the approved Post paper inbox: ivory/rust,
+warm dark, plum user names, compact sans-serif messages and a serif heading
+switcher. This supersedes older blue/green/rail presentation notes below, not the
+existing Hermes transport/authentication contracts. Projects now means native
+standalone Hermes conversations, not local groups or memberships. Only For later
+uses scoped browser-local references. Desktop has one left selector, no duplicate
+navigation/footer actions or hamburger, and one right title/overflow. The Agent
+inbox retains its left geometry with a quiet thread placeholder even at zero asks.
+See [Post and Projects](post-projects.md) for precise persistence boundaries,
+ordinary-chat reuse, read acknowledgements and the fictional actual-app evidence
+command. Live Hermes/OIDC and physical-device acceptance remain unverified.
+
 ## Assistant turn activity
 
 `ConversationTurn` keeps meaningful prose and generated images in transcript order,
@@ -184,7 +198,13 @@ Unknown. Empty live assistant rows remain mounted through early thinking/status
 updates, independently of whether reasoning text has arrived.
 
 Classic chat and Agent use the same compact, one-line, auto-growing composer.
-Model/reasoning controls remain available in classic chat and the Agent root.
+The form measures 54px on desktop and 56px on phones for both empty and short
+one-line drafts; longer/wrapped content grows to the existing cap. Paperclip,
+options and the icon-only Send/Steer arrow have 44px phone targets. Model/reasoning
+controls live in a native Message options dialog in classic/Projects and the
+Agent root, not a permanent second row. Escape, Done and backdrop close it and
+restore the options trigger. Guarded decisions and errors stay outside the dialog;
+ordinary model application uses the trigger's busy state without shifting layout.
 The root's explicitly applied model/provider choice is durable Agent-owned
 metadata scoped by verified endpoint, principal and profile. New root clients
 restore it through session-scoped Hermes settings; existing thread clients retain
@@ -243,7 +263,13 @@ and workspace catalogs remain in `App.vue`; Results, Cron and Settings
 retain their original controllers and notification lifetime. Chat creation, workspace
 and catalog selections close idempotently before asynchronous work; Escape,
 backdrop, auth/profile/endpoint and breakpoint changes reuse the existing cleanup.
-The top-left menu remains the button fallback. Short viewports scroll the full
+Mobile top-level headers now use one hamburger and static title, with workspace
+switching and project search only in the drawer (plus ⌘K / Ctrl+K search). Agent
+inbox has no search or New ask header action. Threads have only Back to Agent,
+title/model and contextual overflow; Close thread is not duplicated there. Back
+returns to the inbox button, while the existing swipe opens the same drawer even
+from a thread and dismissal restores Back focus. Desktop heading controls remain
+unchanged. Short viewports scroll the full
 sidebar; normal phone viewports keep the account footer outside the catalog's
 scroll owner. Desktop rail/sidebar layout is unchanged.
 

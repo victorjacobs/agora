@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { shellAction } from './shell-actions.mjs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -53,7 +54,8 @@ rows.get('linux').messages = rows.get('linux').messages.map((row, index) => {
   return { ...row, ...linuxWork[index] }
 })
 rows.get('dinner').messages.push(...Array.from({ length: 60 }, (_, index) => ({ id: index + 3, role: index % 2 ? 'assistant' : 'user', content: index % 2 ? `Dinner reply ${index + 1}.` : `Later dinner followup ${index + 1}.` })))
-let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: now - (3 - index) * 60000 }))
+const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1)
+let references = ['linux', 'backup', 'dinner'].map((id, index) => ({ id, order: index + 1, created: index === 0 ? yesterday.getTime() : now - (3 - index) * 60000 }))
 let serial = 0, order = 3, sequence = 0, ambiguous = false, rejectMapping = false, rejectPrompt = false, ambiguousBeforeStore = false
 let modelPreferenceEnabled = false, modelPreference = null
 const sessionModels = new Map()
@@ -92,6 +94,7 @@ try {
       }
       else if (path === '/api/profiles/active') result = { current: 'work' }
       else if (path === '/api/agora/push') result = { configured: false }
+      else if (path === '/api/cron/jobs' && request.method() === 'GET') result = []
       else if (path === '/api/agora/agent') {
         assert.equal(url.searchParams.get('profile'), 'work')
         if (request.method() === 'POST') {
@@ -117,6 +120,7 @@ try {
           assert.equal(expectedScope, scope)
           assert.ok(rows.has(id) && rows.get(id).messages.length, 'Only real stored chats can receive membership')
           if (rejectMapping) return route.fulfill({ status: 503, json: { detail: 'Fictional metadata outage. The chat is safe in classic history.' } })
+          if (rootHandoffGate?.mapping) { rootHandoffGate.mappingEntered = true; await rootHandoffGate.mapping }
           let entry = references.find(row => row.id === id)
           if (!entry) { entry = { id, order: ++order, created: now }; references.push(entry) }
           preparedIds.delete(id)
@@ -132,9 +136,35 @@ try {
         }
       } else if (path === '/api/sessions') {
         const available = [...rows].filter(([id, row]) => row.messages.length || sessionModels.has(id) || row.persisted)
-        result = { sessions: available.map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: id === 'main', last_active: now / 1000 })), total: available.length, offset: Number(url.searchParams.get('offset')), limit: 20 }
+        result = { sessions: available.map(([id, row]) => ({ id, title: row.title, profile: 'work', pinned: row.pinned ?? id === 'main', last_active: now / 1000 })), total: available.length, offset: Number(url.searchParams.get('offset')), limit: 20 }
       }
-      else if (/^\/api\/sessions\/[^/]+$/.test(path)) { const id = path.split('/')[3]; if (!rows.has(id)) return route.fulfill({ status: 404, json: {} }); result = { id, profile: 'work', title: rows.get(id).title, pinned: id === 'main' } }
+      else if (/^\/api\/sessions\/[^/]+\/mutation-snapshot$/.test(path)) {
+        const id = path.split('/')[3], row = rows.get(id)
+        result = { session_id: id, exists: Boolean(row), runtime_revision: row?.revision || 0, runtime_generation: row ? 1 : null }
+      }
+      else if (/^\/api\/sessions\/[^/]+$/.test(path)) {
+        const id = path.split('/')[3], row = rows.get(id)
+        if (!row) return route.fulfill({ status: 404, json: {} })
+        if (request.method() === 'PATCH') {
+          const body = request.postDataJSON()
+          assert.ok(Object.keys(body).every(key => ['title', 'pinned', 'profile', 'request_id', 'expected_revision', 'expected_generation'].includes(key)))
+          assert.equal(body.expected_revision, row.revision || 0)
+          assert.equal(body.expected_generation, 1)
+          assert.equal(body.profile, 'work')
+          assert.match(body.request_id, /^[0-9a-f-]{36}$/)
+          if ('title' in body) row.title = body.title
+          if ('pinned' in body) row.pinned = body.pinned
+          row.revision = (row.revision || 0) + 1
+          return route.fulfill({ json: { ok: true, session_id: id, operation: 'sidebar', revision: row.revision, execution_generation: 1, title: row.title, pinned: row.pinned ?? id === 'main' } })
+        } else if (request.method() === 'DELETE') {
+          assert.equal(Number(url.searchParams.get('expected_revision')), row.revision || 0)
+          assert.equal(url.searchParams.get('expected_generation'), '1')
+          rows.delete(id)
+          return route.fulfill({ json: { ok: true, session_id: id, operation: 'delete', revision: (row.revision || 0) + 1, execution_generation: 1, deleted_ids: [id] } })
+        }
+        else assert.equal(request.method(), 'GET')
+        result = { id, profile: 'work', title: row.title, pinned: row.pinned ?? id === 'main' }
+      }
       else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) {
         const id = path.split('/')[3], row = rows.get(id)
         if (!row?.messages.length) return route.fulfill({ status: 404, json: { detail: 'No stored chat' } })
@@ -210,7 +240,7 @@ try {
     const userColors = await page.locator('.message.user > .message-author:visible, .agent-byline strong:visible').evaluateAll(authors => authors.map(author => getComputedStyle(author).color))
     for (const color of userColors) {
       const [red, green, blue] = color.match(/\d+/g).map(Number)
-      assert.ok(green > red && green > blue, 'Usernames are green, distinct from body text and blue assistant names')
+      assert.ok(red > green && blue > green, 'Post usernames are plum, distinct from rust assistant names')
     }
     let turnSpacing
     if (name.endsWith('classic-completed-collapsed')) {
@@ -265,9 +295,9 @@ try {
     for (const time of turnTimes) assert.match(time, /^\d{2}:\d{2}$/, 'Stored turn times use 24-hour HH:mm')
     const feedLinks = await page.locator('.agent-ask:visible').evaluateAll(entries => entries.map(entry => {
       const button = entry.querySelector('.agent-ask-actions button'), question = entry.querySelector('.agent-question')
-      return { label: button.textContent, purpose: button.getAttribute('aria-label'), inset: button.getBoundingClientRect().left - question.getBoundingClientRect().left }
+      return { label: button.textContent, purpose: button.getAttribute('aria-label'), inset: entry.querySelector('.agent-ask-actions').getBoundingClientRect().left - question.getBoundingClientRect().left }
     }))
-    for (const link of feedLinks) assert.equal(link.inset, 6, 'Reply link is slightly inset beneath the original ask')
+    for (const link of feedLinks) assert.equal(link.inset, 0, 'Reply metadata aligns beneath the original ask')
     const path = resolve(output, `${name}.png`); await page.screenshot({ path, animations: 'disabled' })
     const bytes = await (await import('node:fs/promises')).readFile(path)
     const composers = await page.locator('.chat-surface:visible').evaluateAll(surfaces => surfaces.map(surface => {
@@ -306,7 +336,9 @@ try {
         const select = document.querySelector('.agent-channel select[aria-label="Model"]')
         return select?.value === JSON.stringify(['fixture', 'fixture-review']) && !select.disabled
       })
-      await probe.locator('#agent-root').fill('Fictional independent ask: keep the composer mounted.')
+      // Keep this geometry probe single-line in the fixed-width inbox. Clearing a
+      // wrapped draft legitimately reduces its textarea height after submission.
+      await probe.locator('#agent-root').fill('Keep the composer mounted.')
       await probe.locator('#agent-root').focus()
       await probe.evaluate(() => {
         const input = document.querySelector('#agent-root'), footer = input.closest('.composer-footer'), form = input.closest('form')
@@ -366,17 +398,88 @@ try {
       await context.close()
     }
   }
-  if (process.env.AGORA_ROOT_HANDOFF_ONLY === '1') {
+  async function checkAutoThread() {
+    const report = { browser: browser.version(), data: 'Actual Vue App; fictional fail-closed HTTP/WebSocket fixtures; Chromium emulation, not physical iOS.', checks: [], captures: [] }
+    for (const mobile of [true, false]) {
+      const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 }, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' })
+      context.setDefaultTimeout(5000)
+      await fixture(context)
+      const page = await context.newPage()
+      page.on('pageerror', error => errors.push(error.message))
+      let releaseAuth, releaseMapping
+      try {
+        await page.goto(`${origin}/?view=agent`)
+        const ask = `${mobile ? 'Mobile' : 'Desktop'} accepted ask opens without a reply`
+        await page.locator('#agent-root').fill(ask)
+        rootHandoffGate = { auth: new Promise(resolve => { releaseAuth = resolve }), settings: Promise.resolve(), model: Promise.resolve(), mapping: new Promise(resolve => { releaseMapping = resolve }) }
+        const before = calls.filter(call => call.method === 'prompt.submit').length
+        await page.locator('.agent-channel').getByRole('button', { name: 'Send', exact: true }).click()
+        for (let attempt = 0; !rootHandoffGate.mappingEntered && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 50))
+        assert.ok(rootHandoffGate.mappingEntered, 'Mapping remains gated while the viewport changes')
+        if (mobile) {
+          await page.setViewportSize({ width: 390, height: 580 })
+          await page.setViewportSize({ width: 390, height: 844 })
+        }
+        releaseMapping()
+        for (let attempt = 0; !rootHandoffGate.authEntered && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 50))
+        assert.ok(rootHandoffGate.authEntered, 'Next root remains gated during thread navigation')
+        const id = references.at(-1).id
+        assert.equal(calls.filter(call => call.method === 'prompt.submit').length, before + 1)
+        assert.equal(rows.get(id).messages.length, 1, 'No answer is needed to open the thread')
+        if (mobile) {
+          // No request-row click: Send must perform the normal thread navigation.
+          await page.getByRole('button', { name: 'Back to Agent', exact: true }).waitFor()
+          await page.locator('.agent-thread .message.user').filter({ hasText: ask }).waitFor()
+          assert.equal(new URL(page.url()).searchParams.get('thread'), id)
+          assert.equal(await page.locator('#agent-root').isVisible(), false)
+          event(id, 'message.start'); event(id, 'message.delta', { text: 'Live exact-thread progress' })
+          await page.locator('.agent-thread .message.assistant').filter({ hasText: 'Live exact-thread progress' }).waitFor()
+          const path = resolve(output, 'mobile-auto-thread.png')
+          await page.screenshot({ path }); report.captures.push(path)
+          await page.getByRole('button', { name: 'Back to Agent', exact: true }).click()
+          await page.locator('#agent-root').waitFor({ state: 'visible' })
+          assert.equal(new URL(page.url()).searchParams.has('thread'), false)
+          report.checks.push('Mobile Send opens the exact accepted/mapped live thread before next-root setup or any answer; Back returns to Agent')
+        } else {
+          assert.equal(new URL(page.url()).searchParams.has('thread'), false)
+          assert.equal(await page.locator('.agent-thread').count(), 0)
+          assert.equal(await page.locator('#agent-root').isVisible(), true)
+          report.checks.push('Desktop Send retains inbox and no selected thread')
+        }
+        releaseAuth()
+        await page.waitForFunction(() => !document.querySelector('#agent-root')?.readOnly)
+        assert.equal(await page.locator('.agent-thread').count(), 0, 'Next-root settlement must not reopen a thread after Back')
+        await page.locator('#agent-root').fill('Independent next draft')
+        assert.equal(await page.locator('#agent-root').inputValue(), 'Independent next draft')
+        assert.equal(calls.filter(call => call.method === 'prompt.submit').length, before + 1, 'No prompt was retried')
+      } finally { releaseMapping?.(); releaseAuth?.(); rootHandoffGate = undefined; await context.close() }
+    }
+    report.errors = [...errors]
+    assert.deepEqual(errors, [])
+    await writeFile(resolve(output, 'auto-thread.json'), JSON.stringify(report, null, 2))
+    console.log(`Auto-thread passed: ${resolve(output, 'auto-thread.json')}`)
+  }
+  async function navigate(page, destination) { await page.locator('.workspace-switcher:visible').first().selectOption(destination) }
+  if (process.env.AGORA_AUTO_THREAD_ONLY === '1') {
+    await checkAutoThread()
+  } else if (process.env.AGORA_POST_ONLY === '1') {
+    const { checkAgentDays } = await import('./agent-days-evidence.mjs')
+    await checkAgentDays({ browser, fixture, origin, output, errors, now })
+    const { checkPostProjects } = await import('./post-shell-evidence.mjs')
+    await checkPostProjects({ browser, fixture, origin, output, errors, calls, rows, references, event, finish })
+  } else if (process.env.AGORA_ROOT_HANDOFF_ONLY === '1') {
     await checkRootHandoff()
     console.log(`Root handoff passed: ${resolve(output, 'root-handoff.json')}`)
   } else {
+  const { checkAgentDays } = await import('./agent-days-evidence.mjs')
+  await checkAgentDays({ browser, fixture, origin, output, errors, now })
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'dark', reducedMotion: 'reduce' })
   await fixture(desktop)
   const page = await desktop.newPage(); page.on('pageerror', error => errors.push(error.message))
   await page.goto(`${origin}/`)
   await page.locator('#agent-root').waitFor({ state: 'visible' })
   assert.equal(await page.locator('.agent-ask').count(), 3, 'Fresh authenticated launch defaults to Agent')
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await navigate(page, 'settings')
   assert.equal(await page.getByRole('checkbox', { name: 'Agent view', exact: true }).count(), 0, 'Settings no longer exposes the Agent opt-in checkbox')
   assert.equal(await page.getByRole('heading', { name: 'Experimental', exact: true }).count(), 0, 'Removed Experimental section stays absent')
   const legacy = await browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: `agora.agent-view:${scope}`, value: 'false' }, { name: `agora.last-chat:${JSON.stringify(['https://fixture.invalid/hermes', 'work', principal])}`, value: JSON.stringify({ id: 'classic', profile: 'work' }) }] }] } })
@@ -418,16 +521,16 @@ try {
   await page.locator('#prompt').fill('')
   await page.waitForFunction(() => document.querySelector('#prompt').getBoundingClientRect().height < 40)
   await page.locator('#prompt').fill('Classic draft stays here')
-  assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 1)
+  assert.equal(await page.locator('.workspace-switcher:visible option[value="agent"]').count(), 1)
   const classicLog = page.locator('main > .chat-surface .turn-activity')
   assert.equal(await page.locator('.sidebar input[type=search]').count(), 0)
-  assert.deepEqual(await page.locator('.session-group-heading').allTextContents(), ['Pinned', 'Recents'])
-  await page.getByRole('button', { name: 'Search chats', exact: true }).click()
-  await page.getByRole('combobox', { name: 'Find a chat' }).waitFor()
-  assert.equal(await page.getByRole('combobox', { name: 'Find a chat' }).evaluate(input => input === document.activeElement), true)
+  assert.deepEqual(await page.locator('.session-list .session-group-heading').allTextContents(), ['Pinned', 'Recents'])
+  await page.getByRole('button', { name: 'Search projects', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Find a project' }).waitFor()
+  assert.equal(await page.getByRole('combobox', { name: 'Find a project' }).evaluate(input => input === document.activeElement), true)
   assert.equal(await page.getByRole('dialog').getByRole('option', { name: /Linux nostalgia/ }).count(), 0, 'Confirmed Agent members stay out of the ordinary chat switcher')
   await capture(page, 'desktop-search-dialog')
-  await page.getByRole('button', { name: 'Close chat switcher', exact: true }).click()
+  await page.getByRole('button', { name: 'Close project switcher', exact: true }).click()
   assert.equal(await page.locator('#prompt').inputValue(), 'Classic draft stays here')
   assert.equal(await classicLog.count(), 1)
   assert.equal(await classicLog.evaluate(log => log.open), false)
@@ -531,7 +634,7 @@ try {
   assert.equal(await page.locator('.turn-activity').last().evaluate(log => log.open), true, 'Open choice survives completion/history reconciliation')
   await page.locator('.turn-activity').last().locator(':scope > summary').click()
   await page.locator('#prompt').fill('Classic draft stays here')
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('#agent-root').waitFor({ state: 'visible' })
   await page.locator('.agent-question').filter({ hasText: 'Which old Linux' }).waitFor()
   await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
@@ -545,7 +648,8 @@ try {
     const composer = thread.querySelector('.composer').getBoundingClientRect(), last = [...thread.querySelectorAll('.message')].at(-1).getBoundingClientRect()
     return { composerHeight: composer.height, messageGap: composer.top - last.bottom }
   })
-  assert.ok(threadGeometry.composerHeight <= 64 && threadGeometry.messageGap >= 0 && threadGeometry.messageGap <= 24, JSON.stringify(threadGeometry))
+  assert.ok(threadGeometry.composerHeight <= 64 && threadGeometry.messageGap >= 0, JSON.stringify(threadGeometry))
+  assert.ok(await page.locator('.agent-thread .composer-footer').evaluate(footer => Math.abs(footer.getBoundingClientRect().bottom - innerHeight) < 1), 'Post keeps the reply composer at the bottom')
   assert.equal(await page.locator('.agent-preview').count(), 0)
   assert.equal(await page.locator('.agent-feed').getByText('Three worth revisiting:', { exact: false }).count(), 0)
   assert.equal(await page.locator('[data-agent-id=linux] .agent-ask-actions button').innerText(), '1 reply')
@@ -624,13 +728,13 @@ try {
   assert.equal(calls.filter(call => call.method === 'prompt.submit').at(-1).params.session_id, 'runtime-linux')
   await page.locator('.agent-thread .stop').click()
   assert.equal(calls.filter(call => call.method === 'session.interrupt').at(-1).params.session_id, 'runtime-linux')
-  await page.locator('.app-rail').getByRole('button', { name: 'Chat', exact: true }).click()
+  await navigate(page, 'chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
   assert.equal(await page.locator('#prompt').inputValue(), 'Classic draft stays here')
-  assert.equal(await page.getByRole('button', { name: 'Agent', exact: true }).count(), 1)
+  assert.equal(await page.locator('.workspace-switcher:visible option[value="agent"]').count(), 1)
   assert.equal(await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).count(), 0, 'Agent members stay hidden in ordinary history even while Chat is active')
   assert.equal(rows.get(launched[1].params.session_id.replace('runtime-', '')).running, true)
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('#agent-root').waitFor({ state: 'visible' }); assert.equal(await page.locator('.agent-ask').count(), 5)
   await page.reload(); await page.locator('#agent-root').waitFor({ state: 'visible' }); assert.equal(await page.locator('.agent-ask').count(), 5)
   rejectMapping = true
@@ -670,7 +774,7 @@ try {
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, unknownCount)
   assert.equal(await page.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).count(), 0, 'Agent-created chats stay out of ordinary sidebar groups')
   await page.locator(`[data-agent-id=${first}]`).getByRole('button', { name: /^Open thread:/ }).click()
-  await page.locator('.agent-thread-header').getByRole('button', { name: 'Open chat', exact: true }).click()
+  await shellAction(page, 'Thread actions', 'Open chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
   assert.equal(new URL(page.url()).searchParams.get('session'), first)
   assert.equal(await page.locator('.agent-thread').isVisible(), false)
@@ -683,10 +787,11 @@ try {
   await lightPage.goto(`${origin}/?session=classic`)
   await lightPage.locator('.turn-activity').first().waitFor()
   await capture(lightPage, 'desktop-light-classic-completed-collapsed')
-  await lightPage.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(lightPage, 'agent')
   await lightPage.locator('#agent-root').waitFor({ state: 'visible' })
+  await navigate(lightPage, 'chat')
   await lightPage.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Main', exact: true }).click()
-  assert.deepEqual(await lightPage.locator('.session-group-heading').allTextContents(), ['Pinned', 'Recents'])
+  assert.deepEqual(await lightPage.locator('.session-list .session-group-heading').allTextContents(), ['Pinned', 'Recents'])
   assert.equal(await lightPage.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).count(), 0)
   await capture(lightPage, 'desktop-light-sidebar')
   await lightPage.locator('.sidebar').screenshot({ path: resolve(output, 'sidebar-light.png') })
@@ -707,9 +812,9 @@ try {
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await capture(phone, 'mobile-agent-sidebar')
   assert.equal(await phone.locator('.navigation-sheet [data-agent-id]').count(), 0)
   assert.equal(await phone.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).count(), 0)
-  await phone.getByRole('button', { name: 'Search chats', exact: true }).click()
-  await phone.getByRole('combobox', { name: 'Find a chat' }).waitFor()
-  await phone.getByRole('button', { name: 'Close chat switcher', exact: true }).click()
+  await phone.getByRole('dialog', { name: 'Navigation' }).getByRole('button', { name: 'Search projects', exact: true }).click()
+  await phone.getByRole('combobox', { name: 'Find a project' }).waitFor()
+  await phone.getByRole('button', { name: 'Close project switcher', exact: true }).click()
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await phone.getByRole('button', { name: 'Close navigation', exact: true }).click()
   await phone.locator('[data-agent-id=backup]').getByRole('button', { name: /^Open thread:/ }).click()
@@ -737,7 +842,7 @@ try {
   await capture(phone, 'mobile-short-thread-reduced-viewport')
   await phone.setViewportSize({ width: 390, height: 844 })
   await phone.waitForFunction(() => Math.abs(document.querySelector('.agent-thread .composer-footer').getBoundingClientRect().bottom - 844) < 1)
-  await phone.getByRole('button', { name: 'Close thread', exact: true }).click()
+  await phone.getByRole('button', { name: 'Back to Agent', exact: true }).click()
   await phone.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   await phone.locator('#agent-reply').waitFor({ state: 'visible' })
   assert.equal(await phone.locator('#agent-root').isVisible(), false)
@@ -779,42 +884,40 @@ try {
   await phone.locator('.agent-thread .jump-latest').click()
   await phone.waitForFunction(() => { const element = document.querySelector('.agent-thread .transcript'); return element.scrollHeight - element.scrollTop - element.clientHeight < 2 })
   await phone.locator('[data-agent-id=linux] .unread-reply').waitFor({ state: 'detached' })
-  await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
-  await phone.getByRole('button', { name: 'Agent', exact: true }).click()
-  await phone.getByRole('button', { name: 'Close thread', exact: true }).click()
+  await phone.getByRole('button', { name: 'Back to Agent', exact: true }).click()
   await phone.locator('#agent-root').waitFor({ state: 'visible' })
   assert.equal(await phone.locator('.mobile-tabs, .more-sheet').count(), 0)
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
-  await page.locator('.agent-thread-header').getByRole('button', { name: 'Open chat', exact: true }).click()
+  await shellAction(page, 'Thread actions', 'Open chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
   ambiguous = true
   await page.locator('#agent-reply').fill('An ambiguous followup must stay quarantined')
   await page.locator('.agent-thread .send').click()
   await page.locator('.agent-thread').getByText('The last send may have reached Hermes.', { exact: false }).waitFor()
-  await page.locator('.app-rail').getByRole('button', { name: 'Chat', exact: true }).click()
+  await navigate(page, 'chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
   await page.getByText('The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.', { exact: true }).waitFor()
   await page.locator('#prompt').fill('Do not resend through the rail')
   assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
   await page.getByRole('button', { name: 'I’ve checked; keep editing', exact: true }).click()
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
-  await page.locator('.app-rail').getByRole('button', { name: 'Chat', exact: true }).click()
+  await navigate(page, 'agent')
+  await navigate(page, 'chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
   await page.getByText('The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.', { exact: true }).waitFor()
   assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('[data-agent-id=linux]').getByRole('button', { name: /^Open thread:/ }).click()
-  await page.locator('.agent-thread-header').getByRole('button', { name: 'Open chat', exact: true }).click()
+  await shellAction(page, 'Thread actions', 'Open chat')
   await page.locator('#prompt').waitFor({ state: 'visible' })
   await page.locator('main > .chat-surface .transcript').getByText('An ambiguous followup must stay quarantined', { exact: true }).waitFor()
   finish('linux', 'The ambiguous followup finished in Hermes.')
   await page.locator('main > .chat-surface .transcript').getByText('The ambiguous followup finished in Hermes.', { exact: true }).waitFor()
   await page.locator('#prompt').fill('Do not resend before checking')
   assert.equal(await page.locator('main > .chat-surface .send').isDisabled(), true)
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await navigate(page, 'agent')
   await page.locator('#agent-reply').waitFor({ state: 'visible' })
   assert.equal(await page.locator('#agent-reply').inputValue(), 'An ambiguous followup must stay quarantined')
   assert.equal(await page.locator('.agent-thread .send').isDisabled(), true)
@@ -901,10 +1004,12 @@ try {
   await modelPage.waitForFunction(() => { const select = document.querySelector('.agent-channel select[aria-label="Model"]'); return select && !select.disabled })
   const savedChoice = JSON.stringify(['fixture', 'fixture-review'])
   const saved = modelPage.waitForResponse(response => response.url().includes('/api/agora/agent') && response.request().method() === 'POST' && response.request().postDataJSON().action === 'model')
+  await modelPage.getByRole('button', { name: 'Message options', exact: true }).click()
   await modelPage.locator('.agent-channel select[aria-label="Model"]').selectOption(savedChoice)
   assert.equal((await saved).ok(), true)
+  await modelPage.getByRole('dialog', { name: 'Message options' }).waitFor({ state: 'hidden' })
   assert.deepEqual(await modelPage.evaluate(async () => (await (await fetch('/api/agora/agent?profile=work')).json()).modelPreference), { model: 'fixture-review', provider: 'fixture' })
-  await modelPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled chat').length === 2)
+  await modelPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled project').length === 2)
   assert.equal(references.length, asksBeforePreparation, 'Preparing the model must not create a phantom Agent ask')
   assert.ok(preparedIds.size > 0, 'The fixture persists explicit prepared-session provenance')
   const preparedBeforeRelaunch = [...preparedIds]
@@ -921,12 +1026,13 @@ try {
   assert.equal(await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').inputValue(), savedChoice, 'The acknowledged session model wins over the later inventory default')
   await capture(relaunchedPage, 'desktop-agent-confirmed-model')
   assert.equal(calls.filter(call => call.method === 'prompt.submit').length, submissionsBeforeRestore, 'Relaunch restores settings without submitting a prompt')
-  await relaunchedPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled chat').length === 2)
+  await relaunchedPage.waitForFunction(() => [...document.querySelectorAll('.sidebar .session-row > .session')].filter(button => button.querySelector('.session-title')?.textContent === 'Untitled project').length === 2)
   const preparedReadback = await relaunchedPage.evaluate(async ids => (await (await fetch('/api/agora/agent?profile=work' + ids.map(id => '&id=' + encodeURIComponent(id)).join(''))).json()).preparedIds, preparedBeforeRelaunch)
   assert.deepEqual(preparedReadback, preparedBeforeRelaunch, 'Prepared sessions remain classified for a fresh client')
   assert.equal(references.length, asksBeforePreparation)
   await capture(relaunchedPage, 'desktop-prepared-chats-hidden')
   await relaunchedPage.locator('#agent-root').fill('Review the fictional rollout with the remembered model.')
+  await relaunchedPage.getByRole('button', { name: 'Message options', exact: true }).click()
   await relaunchedPage.locator('.agent-channel select[aria-label="Model"]').selectOption(JSON.stringify(['fixture', 'fixture-guarded']))
   await relaunchedPage.getByText('Fictional guarded-model confirmation.', { exact: true }).waitFor()
   assert.equal(await relaunchedPage.locator('.agent-channel .send').isDisabled(), true)
@@ -942,7 +1048,7 @@ try {
   await relaunchedPage.goto(`${origin}/?view=agent&thread=linux`)
   await relaunchedPage.locator('.agent-thread-header .thread-model').filter({ hasText: 'gpt-6.1' }).waitFor()
   assert.equal(sessionModels.has('linux'), false, 'Restoring the Agent preference does not overwrite existing threads')
-  assert.ok((await relaunchedPage.locator('.agent-thread-header').boundingBox()).height <= 56, 'Thread model metadata stays compact beneath its title')
+  assert.ok((await relaunchedPage.locator('.agent-thread-header').boundingBox()).height <= 66, 'Thread model metadata fits the Post heading row')
   await capture(relaunchedPage, 'desktop-thread-own-model')
   await relaunchedPage.goto(`${origin}/?view=agent&thread=${modelThread}`)
   await relaunchedPage.locator('.agent-thread-header .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
@@ -950,23 +1056,25 @@ try {
   await relaunchedPage.setViewportSize({ width: 390, height: 844 })
   await relaunchedPage.locator('.conversation-heading .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
   const modelHeader = await relaunchedPage.locator('.conversation-header').evaluate(header => {
-    const model = header.querySelector('.thread-model').getBoundingClientRect(), action = [...header.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open chat').getBoundingClientRect()
+    const model = header.querySelector('.thread-model').getBoundingClientRect(), action = header.querySelector('[aria-label="Thread actions"]').getBoundingClientRect()
     return { modelRight: model.right, actionLeft: action.left, height: header.getBoundingClientRect().height }
   })
-  assert.ok(modelHeader.modelRight <= modelHeader.actionLeft, 'Mobile model label does not overlap Open chat')
+  assert.ok(modelHeader.modelRight <= modelHeader.actionLeft, 'Mobile model label does not overlap thread actions')
   assert.equal(await relaunchedPage.locator('.agent-thread select[aria-label="Model"]').count(), 0, 'Thread label does not add another model picker')
   await capture(relaunchedPage, 'mobile-thread-remembered-model')
+  await relaunchedPage.getByRole('button', { name: 'Back to Agent', exact: true }).click()
   await relaunchedPage.getByRole('button', { name: 'Open navigation', exact: true }).click()
   const drawer = relaunchedPage.locator('.conversation-drawer')
   await drawer.waitFor({ state: 'visible' })
   const agentBox = await drawer.getByRole('button', { name: 'Agent', exact: true }).boundingBox()
-  const chatBox = await drawer.getByRole('button', { name: 'Chat', exact: true }).boundingBox()
+  const chatBox = await drawer.getByRole('button', { name: 'Projects', exact: true }).boundingBox()
   assert.ok(agentBox.y + agentBox.height <= chatBox.y, 'Agent is the first mobile workspace action')
   assert.equal(await drawer.getByRole('button', { name: 'New chat', exact: true }).count(), 0)
   assert.equal(await drawer.getByRole('button', { name: 'Memory', exact: true }).count(), 0)
-  assert.equal(await drawer.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Untitled chat', exact: true }).count(), 2, 'Ordinary untitled chats stay visible; prepared Agent sessions stay hidden')
+  assert.equal(await drawer.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'Untitled project', exact: true }).count(), 2, 'Ordinary untitled projects stay visible; prepared Agent sessions stay hidden')
   await capture(relaunchedPage, 'mobile-agent-first-sidebar')
   await relaunchedPage.keyboard.press('Escape')
+  await relaunchedPage.locator(`[data-agent-id="${modelThread}"] .agent-question`).click()
   await relaunchedPage.reload()
   await relaunchedPage.locator('.conversation-heading .thread-model').filter({ hasText: 'fixture-review' }).waitFor()
   await relaunched.close()
@@ -988,5 +1096,6 @@ try {
   const manifest = { browser: browser.version(), data: 'Fictional HTTP/WebSocket fixtures; actual Vue App; no live Hermes requests or DB reads; Chromium emulation, not physical iOS.', checks: ['root-only feed with accessible inset reply links; exact visible-turn totals only for complete history, truncated history says Replies', '24-hour Agent and stored turn timestamps; saved steers inline with faded marker', '12px actual-turn gaps versus 7.5px paragraphs and unchanged 8px progress blocks', 'bounded feed reads and raw-offset history fixtures', 'one collapsed activity per tool-heavy turn; exact ordered reasoning/tool rows; simple exchange stays inline', 'running operation updates in place, no historical false-live, open choice survives completion/history keys', 'classic deep links/drafts and ordinary Main unchanged; confirmed Agent members stay hidden in ordinary lists; explicit Open chat remains available', 'independent root runtimes', 'exact followup/stop/input owner and offscreen request isolation', 'draft separation', 'Chat/Agent navigation preserves running work and membership', 'fresh root defaults to Agent; legacy false preference ignored; removed Experimental checkbox absent', 'reload', 'second authenticated device fixture same principal', 'metadata recovery does not resubmit; rejected drafts and unconfirmed empty sessions cannot be mapped', 'uncertain followup survives classic handoff and blocks resend in both views', 'disconnect never auto-resends', 'mobile drawer/feed/thread', 'desktop split', 'no page overflow'], chromeFootprint, authorLayout, captures, errors }
   await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2)); console.log(JSON.stringify(manifest, null, 2))
   await checkRootHandoff()
+  await checkAutoThread()
   }
 } finally { await browser?.close(); await server.close() }

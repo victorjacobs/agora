@@ -23,12 +23,59 @@ function fixture(make?: () => ChatClient) {
   const open = vi.spyOn(channel, 'open')
   if (!make) open.mockResolvedValue()
   const host = document.createElement('div'); document.body.append(host)
-  const active = ref(true)
-  const app = createApp({ render: () => h(AgentView, { channel, state, mobile: false, keyboardVisible: false, active: active.value, status: () => 'working' }) })
+  const active = ref(true), mobile = ref(false)
+  const app = createApp({ render: () => h(AgentView, { channel, state, mobile: mobile.value, keyboardVisible: false, active: active.value, status: () => 'working' }) })
   app.mount(host)
   cleanup = () => { app.unmount(); host.remove(); channel.dispose() }
-  return { state, host, channel, open, active, resize: () => resize([], {} as ResizeObserver) }
+  return { state, host, channel, open, active, mobile, resize: () => resize([], {} as ResizeObserver) }
 }
+it.each(['mobile', 'desktop', 'leave-return', 'resize-return', 'viewport-resize', 'selected'] as const)('opens a newly mapped ask only from the unchanged mobile inbox: %s', async mode => {
+  const { state, host, channel, open, active, mobile } = fixture()
+  const child = reactive(initialState())
+  Object.assign(child, { connection: 'ready', draft: 'New independent ask' })
+  state.root = { state: child, dispose() {}, canSend: () => true, canSteer: () => false } as unknown as ChatClient
+  state.modelReady = true
+  mobile.value = mode !== 'desktop'
+  if (mode === 'selected') state.selected = 'root'
+  const mapped = deferred<void>()
+  const launch = vi.spyOn(channel, 'launch').mockImplementation(async onMapped => { await mapped.promise; onMapped?.('exact-new-id') })
+  await nextTick()
+  host.querySelector<HTMLFormElement>('.agent-channel form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  expect(launch).toHaveBeenCalledOnce()
+  if (mode === 'leave-return') { active.value = false; await nextTick(); active.value = true; await nextTick() }
+  if (mode === 'resize-return') { mobile.value = false; await nextTick(); mobile.value = true; await nextTick() }
+  if (mode === 'viewport-resize') window.dispatchEvent(new Event('resize'))
+  mapped.resolve()
+  await vi.waitFor(() => expect(launch.mock.settledResults[0]?.type).toBe('fulfilled'))
+  if (mode === 'mobile' || mode === 'viewport-resize') expect(open).toHaveBeenCalledExactlyOnceWith('exact-new-id')
+  else expect(open).not.toHaveBeenCalled()
+})
+it('keeps one inbox and a quiet desktop thread placeholder, including zero asks', async () => {
+  const { host, state } = fixture()
+  const inbox = host.querySelector('.agent-channel')
+  expect(host.querySelector('.agent-thread-placeholder')?.textContent?.trim()).toBe('Select a thread')
+  expect(host.querySelector('.agent-thread-placeholder svg')).not.toBeNull()
+  expect(host.querySelector('.agent-thread-placeholder textarea')).toBeNull()
+  state.entries = []; await nextTick()
+  expect(host.querySelector('.agent-channel')).toBe(inbox)
+  expect(host.querySelector('.agent-thread-placeholder')).not.toBeNull()
+  state.selected = 'root'; await nextTick()
+  expect(host.querySelector('.agent-channel')).toBe(inbox)
+  expect(host.querySelector('.agent-thread-placeholder')).toBeNull()
+  expect(host.querySelector('.agent-thread')).not.toBeNull()
+})
+it('filters asks by actual unread state and keeps the selected thread independent of the filter', async () => {
+  const { host, state } = fixture()
+  state.entries.push({ id: 'unread', order: 2, created: Date.now(), ask: 'Unread ask', unread: true })
+  await nextTick()
+  const filter = [...host.querySelectorAll<HTMLButtonElement>('.inbox-filters button')].find(button => button.textContent?.startsWith('Unread'))!
+  filter.click(); await nextTick()
+  expect(host.querySelectorAll('.agent-ask')).toHaveLength(1)
+  expect(host.querySelector('.agent-question')?.textContent).toContain('Unread ask')
+  state.entries[1]!.unread = false; await nextTick()
+  expect(host.querySelectorAll('.agent-ask')).toHaveLength(0)
+  expect(host.textContent).toContain('No unread requests')
+})
 it('keeps routine root setup quiet while retaining actual connection warnings', async () => {
   const { host, state } = fixture()
   const child = reactive(initialState())
@@ -76,7 +123,10 @@ it('keeps feed metadata stable during cold and warm thread opening without flash
   expect(host.querySelector('.agent-ask-actions button')?.textContent).toBe('3 replies')
   expect(host.querySelector('.agent-thread-loading')?.textContent).toBe('Opening thread…')
   expect(host.querySelector('.agent-thread .empty-conversation, .agent-thread textarea')).toBeNull()
-  expect(host.querySelector<HTMLButtonElement>('.agent-thread-header button:last-child')?.disabled).toBe(true)
+  host.querySelector<HTMLButtonElement>('[aria-label="Thread actions"]')!.click(); await nextTick()
+  const openChat = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === 'Open chat')!
+  expect(openChat.disabled).toBe(true)
+  openChat.closest<HTMLElement>('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   loading.resolve(); await vi.waitFor(() => expect(child.connection).toBe('ready')); await nextTick()
   expect(host.querySelector('.agent-thread textarea')).not.toBeNull()
   channel.close(); await nextTick()
@@ -375,6 +425,6 @@ it('uses 24-hour timestamps even in an AM/PM locale', () => {
   // Re-rendering is covered by the feed; inspect the formatter's next call.
   return nextTick().then(() => {
     expect(options).toHaveBeenCalledWith([], expect.objectContaining({ hourCycle: 'h23' }))
-    expect(host.querySelector('.agent-byline time')?.textContent).toBe('17:05')
+    expect(host.querySelector('.agent-ask-actions time')?.textContent).toBe('17:05')
   })
 })

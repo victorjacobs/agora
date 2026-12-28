@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { ChatClient, initialState } from './hermes/chat'
 import ChatSurface from './ChatSurface.vue'
 import AgentView from './AgentView.vue'
 import ThreadModel from './ThreadModel.vue'
+import WorkspaceHeading from './WorkspaceHeading.vue'
+import ActionMenu from './ActionMenu.vue'
+import { LocalWorkspaces, workspaceMetadata } from './local-workspaces'
+
 import { AgentChannel, agentChannelState } from './hermes/agent-channel'
 import NotificationToggle from './NotificationToggle.vue'
 import { notificationState, ReplyNotifications } from './reply-notifications'
@@ -59,14 +63,33 @@ function workspaceURL() {
   return url
 }
 function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
+// `chat` remains the native deep-link/recovery route, not a second destination.
 const view = ref<'agent' | 'chat' | 'results' | 'cron' | 'settings'>(isAgentURL(workspaceURL()) ? 'agent' : 'chat')
+const workspace = reactive(workspaceMetadata())
+const localWorkspaces = new LocalWorkspaces(workspace)
+const metadataScope = computed(() => JSON.stringify(state.connection === 'expired' || state.connection === 'closed' ? ['', '', ''] : [state.endpoint, state.principal, state.launchProfile]))
+watch(metadataScope, value => {
+  const [endpoint, principal, profile] = JSON.parse(value)
+  localWorkspaces.scope(endpoint || '', principal || '', profile || '')
+})
+function chooseWorkspace(value: string) { selectView(value as typeof view.value) }
+function newConversation() {
+  if (view.value === 'agent') { agentChannel.close(); void nextTick(() => document.getElementById('agent-root')?.focus()) }
+  else newChat()
+}
+function reloadWorkspaceMetadata(event: StorageEvent) { if (event.key === null || event.key.startsWith('agora.workspaces:')) localWorkspaces.reload() }
 const agent = reactive(agentChannelState())
 const selectedThreadState = computed(() => {
   const thread = agent.threads.get(agent.selected)?.state
   return thread?.selected === agent.selected ? thread : undefined
 })
 const agentUnread = computed(() => agent.entries.some(entry => entry.unread))
+provide('agentUnread', agentUnread)
 const agentChannel = new AgentChannel(agent)
+const ordinaryFollowing = ref(true)
+const documentVisible = ref(document.visibilityState === 'visible')
+function trackDocumentVisibility() { documentVisible.value = document.visibilityState === 'visible' }
+
 agentChannel.onChange = () => { void chat.refreshSessions() }
 agentChannel.onReply = session => { if (view.value !== 'agent' || agent.selected !== session.id) notifications.show(session) }
 watch(() => {
@@ -156,6 +179,9 @@ const showSignIn = computed(() => !state.identity && state.connection !== 'ready
 
 const mobileMedia = window.matchMedia('(max-width: 760px)')
 const mobile = ref(mobileMedia.matches)
+watch(() => [view.value, ordinaryFollowing.value, documentVisible.value, state.selected, state.connection, state.messages.at(-1)?.rowId, ...agent.entries.map(entry => `${entry.id}:${entry.latestReplyId}:${entry.unread}`)], () => {
+  if (view.value === 'chat' && ordinaryFollowing.value && documentVisible.value) agentChannel.readConversation(chat)
+}, { flush: 'post' })
 const navigationSheet = ref<HTMLDialogElement>()
 watch(view, closeSidebar)
 const composerFocused = ref(false)
@@ -194,6 +220,7 @@ function closeSidebar() {
 }
 function selectView(destination: typeof view.value) {
   view.value = destination
+  if (destination === 'agent' && agent.selected && !agent.threads.has(agent.selected)) void agentChannel.open(agent.selected)
   if (agent.enabled) updateAgentURL(destination === 'agent')
   closeSidebar()
 }
@@ -201,18 +228,21 @@ function newChat() {
   selectView('chat')
   void chat.newChat()
 }
-function openSidebar() {
+function openSidebar(event?: MouseEvent) {
+  if (event?.currentTarget instanceof HTMLButtonElement) menuButton.value = event.currentTarget
   navigationFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   sidebarOpen.value = true
 }
 watch(sidebarOpen, async open => {
-  if (open && mobile.value) {
+  if (open) {
     navigationSheet.value?.showModal()
     await nextTick()
-    if (sidebarOpen.value && mobile.value) closeMenuButton.value?.focus()
+    if (sidebarOpen.value) closeMenuButton.value?.focus()
   } else {
     if (navigationSheet.value?.open) navigationSheet.value.close()
-    if (navigationFocus?.isConnected) navigationFocus.focus()
+    // A drawer destination can replace the thread's Back button with a hamburger.
+    const target = navigationFocus?.isConnected ? navigationFocus : menuButton.value
+    target?.focus()
     navigationFocus = null
   }
 }, { flush: 'post' })
@@ -221,7 +251,7 @@ function changeMobile() { closeSidebar(); mobile.value = mobileMedia.matches }
 async function openSwitcher() {
   if (showSignIn.value || checkingSession.value || dialog.value?.open) return
   if (switcherOpen.value) { switcher.value?.close(); return }
-  const fromDrawer = mobile.value && sidebarOpen.value
+  const fromDrawer = sidebarOpen.value
   closeSidebar()
   previousSearch = state.searchQuery
   chat.searchConversations('')
@@ -253,7 +283,7 @@ function selectSession(session: SessionRow) {
   closeSidebar()
   const profile = session.profile || import.meta.env.VITE_HERMES_PROFILE || undefined
   if (!handoff && !agentChannel.isMember(session) && state.selected === session.id && state.profile === profile && ['ready', 'recovering'].includes(state.connection)) return
-  void chat.open(session.id, profile)
+  return chat.open(session.id, profile)
 }
 
 function showDialog(kind: 'rename' | 'delete') {
@@ -327,14 +357,16 @@ onMounted(() => {
   void chat.start(new URLSearchParams(window.location.search).get('profile') || import.meta.env.VITE_HERMES_PROFILE, { restoreLastChat: view.value !== 'agent' })
 
   window.addEventListener('keydown', globalKey)
+  window.addEventListener('storage', reloadWorkspaceMetadata)
+  document.addEventListener('visibilitychange', trackDocumentVisibility)
   mobileMedia.addEventListener?.('change', changeMobile)
 })
-onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); window.removeEventListener('keydown', globalKey); agentChannel.dispose(); window.removeEventListener('popstate', restoreAgentURL); pushNotifications.dispose(); notifications.dispose(); chat.dispose() })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDocumentVisibility); window.removeEventListener('storage', reloadWorkspaceMetadata); modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); window.removeEventListener('keydown', globalKey); agentChannel.dispose(); window.removeEventListener('popstate', restoreAgentURL); pushNotifications.dispose(); notifications.dispose(); chat.dispose() })
 </script>
 
 <template>
   <main v-if="checkingSession" class="startup-page" aria-label="Loading chat">
-    <span class="brand-mark" aria-hidden="true">a</span>
+
     <p role="status"><span class="session-indicator" aria-hidden="true"></span>Loading…</p>
     <p v-if="state.error" class="startup-error" role="alert">{{ state.error }}</p>
   </main>
@@ -342,30 +374,25 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
   <div v-else class="shell">
     <div v-if="drawerEnabled && edgeSupported && (!sidebarOpen || drawerDragging)" class="conversation-edge" aria-hidden="true" @touchstart="startDrawer($event, true)"></div>
     <dialog ref="navigationSheet" class="navigation-sheet" :class="{ 'conversation-drawer': mobile, 'drawer-dragging': drawerDragging }" :style="mobile ? { '--drawer-progress': drawerProgress } : undefined" @touchstart.passive="startDrawer($event, false)" aria-label="Navigation" @cancel.prevent="closeSidebar" @close="closeSidebar" @click="($event.target === navigationSheet) && closeSidebar()"><div id="mobile-navigation-content"></div></dialog>
-    <nav v-if="!mobile" class="app-rail" aria-label="Application views">
-      <button :class="{ active: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" aria-label="Chat" title="Chat" @click="view = 'chat'; closeSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg><span class="rail-label">Chat</span></button>
-      <button :class="{ active: view === 'results' }" :aria-current="view === 'results' ? 'page' : undefined" aria-label="Results" title="Results" @click="view = 'results'; closeSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg><span class="rail-label">Results</span></button>
-
-      <button v-if="!mobile" :class="{ active: view === 'cron' }" :aria-current="view === 'cron' ? 'page' : undefined" :aria-label="mobile ? 'Jobs' : 'Cron jobs'" title="Cron jobs" @click="view = 'cron'; closeSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" /></svg><span class="rail-label">Jobs</span></button>
-      <button v-if="!mobile" class="rail-settings" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" aria-label="Settings" title="Settings" @click="view = 'settings'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-    </nav>
-    <Teleport defer to="#mobile-navigation-content" :disabled="!mobile">
-    <aside v-show="mobile || view !== 'settings'" class="sidebar" :class="{ open: sidebarOpen }" :aria-label="mobile ? 'Application navigation' : (view === 'chat' || view === 'agent') ? 'Chats' : view === 'results' ? 'Results navigation' : 'Cron navigation'">
-      <div class="sidebar-heading">
-        <h2>{{ mobile ? 'Agora' : ((view === 'chat' || view === 'agent') ? 'Chats' : view === 'results' ? 'Results' : 'Cron') }}</h2>
-        <button v-if="mobile || view === 'chat' || view === 'agent'" class="sidebar-search text-button" aria-label="Search chats" aria-haspopup="dialog" :aria-expanded="switcherOpen" aria-keyshortcuts="Meta+K Control+K" :title="`Search chats (${switcherShortcut})`" @click="openSwitcher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></svg></button>
+    <Teleport defer to="#mobile-navigation-content" :disabled="!mobile && view !== 'agent' && !sidebarOpen">
+    <aside class="sidebar" :class="{ open: sidebarOpen }" :aria-label="mobile ? 'Application navigation' : view === 'chat' ? 'Projects' : view === 'results' ? 'Results navigation' : 'Workspace navigation'">
+      <header v-if="!mobile && view !== 'agent'" class="inbox-heading"><WorkspaceHeading :value="view" :agent="agent.enabled" :search-open="switcherOpen" :actions="view === 'chat'" @select="chooseWorkspace" @search="openSwitcher" @new="newConversation" /><button v-if="view === 'cron'" class="text-button" :disabled="!cronView?.ready || cronView?.busy" aria-label="New cron job" @click="cronView?.newJob()">+</button></header>
+      <div v-if="mobile" class="sidebar-heading">
+        <h2>Navigation</h2>
+        <button class="sidebar-search text-button" aria-label="Search projects" aria-haspopup="dialog" :aria-expanded="switcherOpen" aria-keyshortcuts="Meta+K Control+K" :title="`Search projects (${switcherShortcut})`" @click="openSwitcher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></svg></button>
         <button ref="closeMenuButton" class="mobile-close text-button" aria-label="Close navigation" @click="closeSidebar()">×</button>
-        <button v-if="(view === 'chat' || view === 'agent') && !mobile" class="new-chat text-button" :disabled="actionsDisabled" aria-label="New chat" title="New chat" @click="view = 'chat'; closeSidebar(); chat.newChat()"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
-        <button v-if="view === 'cron' && !mobile" class="new-chat text-button" :disabled="!cronView?.ready || cronView?.busy" aria-label="New cron job" title="New cron job" @click="cronView?.newJob(); closeSidebar()"><span aria-hidden="true">＋</span></button>
+
       </div>
 
-      <button v-if="agent.enabled" class="session agent-destination" :class="{ selected: view === 'agent' }" :aria-current="view === 'agent' ? 'page' : undefined" :aria-describedby="agentUnread ? 'agent-unread-status' : undefined" aria-label="Agent" @click="selectView('agent')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M8 16h8" /><circle cx="8" cy="12" r=".8" /><circle cx="16" cy="12" r=".8" /></svg><span class="session-title">Agent</span><template v-if="agentUnread"><span class="unread-reply" aria-hidden="true"></span><span id="agent-unread-status" class="sr-only">Unread Agent replies</span></template><svg class="agent-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
+      <button v-if="mobile && agent.enabled" class="session agent-destination" :class="{ selected: view === 'agent' }" :aria-current="view === 'agent' ? 'page' : undefined" :aria-describedby="agentUnread ? 'agent-unread-status' : undefined" aria-label="Agent" @click="selectView('agent')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M8 16h8" /><circle cx="8" cy="12" r=".8" /><circle cx="16" cy="12" r=".8" /></svg><span class="session-title">Agent</span><template v-if="agentUnread"><span class="unread-reply" aria-hidden="true"></span><span id="agent-unread-status" class="sr-only">Unread Agent replies</span></template><svg class="agent-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
       <nav v-if="mobile" class="drawer-destinations" aria-label="Workspaces">
-        <button :class="{ active: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" aria-label="Chat" @click="newChat()" :disabled="actionsDisabled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg><span>Chat</span></button>
+        <button :class="{ active: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" aria-label="Projects" @click="selectView('chat')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /></svg><span>Projects</span></button>
+        <button aria-label="New project" @click="newChat()" :disabled="actionsDisabled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>New project</span></button>
         <button :class="{ active: view === 'results' }" :aria-current="view === 'results' ? 'page' : undefined" aria-label="Results" @click="selectView('results')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg><span>Results</span></button>
 
         <button :class="{ active: view === 'cron' }" :aria-current="view === 'cron' ? 'page' : undefined" aria-label="Jobs" @click="selectView('cron')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" /></svg><span>Jobs</span></button>
       </nav>
+
       <div class="sidebar-catalog">
 
       <nav v-if="view === 'results'" class="session-list" aria-label="Result jobs"><button class="session" :class="{ selected: !resultJob }" :aria-current="!resultJob ? 'page' : undefined" @click="resultJob = ''; closeSidebar()"><span class="session-title">All results</span></button><h2 class="session-group-heading">Jobs</h2><button v-for="job in resultJobs" :key="job.id" class="session" :class="{ selected: resultJob === job.id }" :aria-current="resultJob === job.id ? 'page' : undefined" @click="resultJob = job.id; closeSidebar()"><span class="session-title">{{ job.name || job.id }}</span></button></nav>
@@ -376,12 +403,12 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
         <template v-if="searching">
           <p v-if="state.searchLoading" class="muted" role="status">Searching…</p>
           <div v-else-if="state.searchError" class="list-error" role="alert"><p>{{ state.searchError }}</p><button @click="chat.searchConversations(state.searchQuery)">Try again</button></div>
-          <p v-else-if="!visibleSessions.length" class="muted" role="status">No matching chats.</p>
+          <p v-else-if="!visibleSessions.length" class="muted" role="status">No matching projects.</p>
         </template>
         <template v-else>
-          <p v-if="state.listLoading && !state.sessions.length" class="muted">Loading chats…</p>
+          <p v-if="state.listLoading && !state.sessions.length" class="muted">Loading projects…</p>
           <div v-if="state.listError" class="list-error" role="alert"><p>{{ state.listError }}</p><button @click="chat.refreshSessions()">Try again</button></div>
-          <p v-else-if="!state.listLoading && !visibleSessions.length" class="muted">Your chats will appear here.</p>
+          <p v-else-if="!state.listLoading && !visibleSessions.length" class="muted">Your projects will appear here.</p>
         </template>
         <p v-if="agent.enabled && agent.membershipError" class="muted" role="alert">{{ agent.membershipError }} <button class="text-button" :disabled="state.connection !== 'ready'" @click="agentChannel.syncMembership(catalogSessions)">Retry</button></p>
         <p v-if="pins.pendingCount.value && !pins.error.value" class="muted" role="status">{{ pins.pendingCount.value }} old {{ pins.pendingCount.value === 1 ? 'pin' : 'pins' }} waiting to sync. <button v-if="!pins.pins.value.some(pins.isBusy)" class="text-button" :disabled="state.connection !== 'ready'" @click="pins.retry()">Retry pins</button></p>
@@ -391,34 +418,40 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
           <h2 class="session-group-heading">{{ group.label }}</h2>
           <div v-for="session in group.sessions" :key="conversationKey(session)" class="session-row"><button class="session" :class="{ selected: view === 'chat' && conversationKey(session) === conversationKey(currentSession) }" :aria-current="view === 'chat' && conversationKey(session) === conversationKey(currentSession) ? 'page' : undefined" :disabled="['connecting', 'reconnecting', 'expired', 'closed'].includes(state.connection)" @click="selectSession(session)">
             <span class="session-heading">
-              <span class="session-title">{{ session.title || 'Untitled chat' }}</span>
+              <span class="session-title">{{ session.title || 'Untitled project' }}</span>
               <ConversationIndicators :status="chat.sessionStatus(session)" :process-count="chat.sessionProcessCount(session)" :unread="chat.hasUnreadReply(session)" />
             </span>
           </button><ConversationPin :pinned="pins.isPinned(session)" :disabled="state.connection !== 'ready' || pins.isBusy(session)" :pending="pins.isBusy(session)" @toggle="pins.toggle(session)" /></div>
         </section>
-        <button v-if="!searching && state.sessionsOffset < state.total" class="load-more" :disabled="state.listMoreLoading" @click="chat.refreshSessions(true)">{{ state.listMoreLoading ? 'Loading…' : 'Load more chats' }}</button>
+        <button v-if="!searching && state.sessionsOffset < state.total" class="load-more" :disabled="state.listMoreLoading" @click="chat.refreshSessions(true)">{{ state.listMoreLoading ? 'Loading…' : 'Load more projects' }}</button>
         <p v-if="searching && state.searchResults.length === 100" class="search-limit">Showing up to 100 matches. Refine your search for more.</p>
       </nav>
       </div>
       <footer v-if="mobile" class="drawer-footer">
-        <div v-if="state.selected && view !== 'agent'" class="drawer-chat-actions"><ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" /><button :disabled="actionsDisabled" @click="showDialog('rename')">Rename chat</button><button :disabled="actionsDisabled || state.running || state.sending" @click="showDialog('delete')">Delete chat</button></div>
         <button class="drawer-settings" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" aria-label="Settings" @click="selectView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
         <div class="drawer-account"><span>{{ state.identity || 'Hermes connection' }}</span><button v-if="state.identity" class="text-button" @click="signOut">Sign out</button></div>
       </footer>
     </aside>
     </Teleport>
 
-    <main :inert="sidebarOpen">
-      <header class="conversation-header">
-        <button v-if="mobile" ref="menuButton" class="mobile-menu" aria-label="Open navigation" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="openSidebar()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16" /></svg></button>
-        <button v-if="mobile && view === 'agent' && agent.selected" class="mobile-menu" aria-label="Close thread" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
-        <div class="conversation-heading"><h1>{{ view === 'agent' ? (mobile && agent.selected ? 'Thread' : 'Agent') : view === 'settings' ? 'Settings' : view === 'cron' ? (mobile ? 'Jobs' : 'Cron jobs') : view === 'results' ? 'Results' : state.title }}</h1><ThreadModel v-if="mobile && view === 'agent' && agent.selected" :model="selectedThreadState?.model" :provider="selectedThreadState?.provider" /></div>
-        <button v-if="mobile && view === 'agent' && agent.selected" class="text-button" @click="selectSession({ id: agent.selected, profile: state.launchProfile })">Open chat</button>
-        <div v-if="!mobile && state.selected && view === 'chat'" class="header-actions">
-          <ConversationPin :pinned="pins.isPinned(currentSession)" :disabled="state.connection !== 'ready' || pins.isBusy(currentSession)" :pending="pins.isBusy(currentSession)" @toggle="pins.toggle(currentSession)" />
-          <button :disabled="actionsDisabled" @click="showDialog('rename')">Rename</button>
-          <button :disabled="actionsDisabled || state.running || state.sending" @click="showDialog('delete')">Delete</button>
-        </div>
+    <main :inert="sidebarOpen" :class="{ 'agent-main': view === 'agent' }">
+      <header v-if="view !== 'agent' || mobile" class="conversation-header">
+        <button v-if="mobile && !(view === 'agent' && agent.selected)" ref="menuButton" class="text-button navigation-button mobile-menu" aria-label="Open navigation" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="openSidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16" /></svg><span v-if="agentUnread" class="unread-reply navigation-unread" aria-hidden="true"></span><span v-if="agentUnread" class="sr-only">Unread Agent replies</span></button>
+
+        <button v-if="mobile && view === 'agent' && agent.selected" ref="menuButton" class="mobile-menu" aria-label="Back to Agent" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
+        <div v-if="view === 'chat' || view === 'agent' && agent.selected" class="conversation-heading"><h1>{{ view === 'agent' ? 'Thread' : state.title === 'New chat' ? 'New project' : state.title }}</h1><ThreadModel v-if="mobile && view === 'agent' && agent.selected" :model="selectedThreadState?.model" :provider="selectedThreadState?.provider" /></div>
+        <h1 v-if="mobile && view === 'agent' && !agent.selected">Agent</h1>
+        <h1 v-if="!['chat', 'agent'].includes(view)">{{ view === 'cron' ? 'Jobs' : view === 'results' ? 'Results' : 'Settings' }}</h1>
+        <ActionMenu v-if="mobile && view === 'agent' && agent.selected" :key="agent.selected" label="Thread actions" :items="[
+          { label: localWorkspaces.saved({ id: agent.selected, profile: state.launchProfile || '' }) ? 'Remove from For later' : 'Save for later', disabled: !workspace.available, action: () => localWorkspaces.bookmark({ id: agent.selected, profile: state.launchProfile || '' }) },
+
+          { label: 'Open chat', action: () => selectSession({ id: agent.selected, profile: state.launchProfile }) },
+        ]" />
+        <ActionMenu v-if="state.selected && view === 'chat'" :key="conversationKey(currentSession)" label="Project actions" :items="[
+          { label: pins.isPinned(currentSession) ? 'Unpin project' : 'Pin project', disabled: state.connection !== 'ready' || pins.isBusy(currentSession), action: () => { void pins.toggle(currentSession) } },
+          { label: 'Rename project', disabled: actionsDisabled, action: () => showDialog('rename') },
+          { label: 'Delete project', disabled: actionsDisabled || state.running || state.sending, action: () => showDialog('delete') },
+        ]" />
       </header>
 
       <div v-if="state.error" class="banner warning" role="alert"><span>{{ state.error }}</span><button v-if="state.connection === 'failed'" @click="chat.connect()">Retry connection</button><button v-else class="text-button" aria-label="Dismiss error" @click="state.error = ''">×</button></div>
@@ -438,17 +471,19 @@ onBeforeUnmount(() => { modalObserver?.disconnect(); drawer.dispose(); if (navig
       <CronView ref="cronView" v-show="view === 'cron'" :active="view === 'cron'" :connected="state.connection === 'ready'" :profile="state.profile" :requested-job="requestedCronJob" @jobs="cronJobs = $event" />
       <ResultsView v-show="view === 'results'" :active="view === 'results'" :connected="state.connection === 'ready'" :profile="state.profile" :job-id="resultJob" @jobs="resultJobs = $event; if (resultJob && !$event.some(job => job.id === resultJob)) resultJob = ''" @manage="manageResult" />
 
-      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false" />
-      <ChatSurface v-if="view !== 'agent'" v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @focus="composerFocused = true" @blur="composerFocused = false" />
+      <p v-if="workspace.error" class="banner warning" role="status">{{ workspace.error }}</p>
+      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :metadata-available="workspace.available" :saved="id => localWorkspaces.saved({ id, profile: state.launchProfile || '' })" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @bookmark="localWorkspaces.bookmark({ id: $event, profile: state.launchProfile || '' })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false"><template #heading><WorkspaceHeading value="agent" :agent="agent.enabled" :search-open="switcherOpen" @select="chooseWorkspace" @search="openSwitcher" @new="newConversation" /></template></AgentView>
+      <ChatSurface v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @following="ordinaryFollowing = $event" @focus="composerFocused = true" @blur="composerFocused = false" />
     </main>
 
     <ConversationSwitcher ref="switcher" :sessions="visibleSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => chat.hasUnreadReply(session)" :is-pinned="pins.isPinned" :query="state.searchQuery" :loading="searching ? state.searchLoading : state.listLoading && state.sessionsOffset === 0" :error="state.searchError || state.listError" :selected="state.selected" :limited="searching && state.searchResults.length >= 100" :has-more="state.sessionsOffset < state.total" :more-loading="state.listMoreLoading" @search="chat.searchConversations($event)" @select="selectSession" @close="closeSwitcher" @retry="searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="chat.refreshSessions(true)" />
+
     <dialog ref="dialog" @cancel="mutationPending && $event.preventDefault()">
       <form @submit.prevent="mutate">
-        <h2>{{ dialogKind === 'rename' ? 'Rename chat' : 'Delete chat?' }}</h2>
+        <h2>{{ dialogKind === 'rename' ? 'Rename project' : 'Delete project?' }}</h2>
         <label v-if="dialogKind === 'rename'">Title<input v-model="newTitle" autofocus required :disabled="mutationPending" /></label>
         <p v-else>“{{ state.title }}” will be deleted from Hermes. This cannot be undone.</p>
-        <div class="button-row"><button type="button" :disabled="mutationPending" @click="dialog?.close()">Cancel</button><button :class="dialogKind === 'delete' ? 'danger' : 'primary'" :disabled="mutationPending" type="submit">{{ mutationPending ? 'Saving…' : dialogKind === 'rename' ? 'Save title' : 'Delete chat' }}</button></div>
+        <div class="button-row"><button type="button" :disabled="mutationPending" @click="dialog?.close()">Cancel</button><button :class="dialogKind === 'delete' ? 'danger' : 'primary'" :disabled="mutationPending" type="submit">{{ mutationPending ? 'Saving…' : dialogKind === 'rename' ? 'Save title' : 'Delete project' }}</button></div>
       </form>
     </dialog>
   </div>

@@ -69,7 +69,11 @@ sign-in. Agora provides the chat interface.
   deduplication requires one unambiguous RESULT delimiter and any saved summary.
   Reload restores saved batch cards, not individual children; older results require
   loading older messages.
-- Model and reasoning-effort choices scoped to each conversation.
+- Single-row, auto-growing composers with an icon-only Send arrow and a directly
+  accessible paperclip. Message options opens model/reasoning choices for Agent
+  asks and Projects; thread replies stay settings-free. Empty and short one-line
+  forms are 54px on desktop and 56px on phones, with 44px phone action targets.
+  Guarded model confirmations and errors remain visible outside options.
 - Slash commands with server-provided suggestions: type `/`, choose with ↑/↓ and
   Tab (or Enter on desktop), or tap a suggestion, add arguments, then send. Command output appears in the chat.
 - Command approval cards with readable command text, **Allow once**, and **Reject**.
@@ -90,7 +94,7 @@ sign-in. Agora provides the chat interface.
 - Agent is the default landing view at `/` after sign-in on a verified stable
   endpoint/principal/profile scope. Home Screen launches explicitly open Agent
   instead of restoring the last chat. Explicit chat/thread links and classic
-  **Chat** navigation remain available. Explicit classic launches retain last-chat
+  recovery routes remain available. Explicit classic launches retain last-chat
   restoration; New chat and sign out clear the remembered chat.
 - **Steer** a running turn with text from the composer, or press Enter on desktop. Hermes
   accepts the guidance without interrupting the turn and applies it when safe;
@@ -118,24 +122,41 @@ sign-in. Agora provides the chat interface.
   Requires the Node bridge and a verified stable login; missing stable
   scope falls back to classic chat. See [storage, backup and recovery](docs/experimental-agent-view.md).
 - Automatic light/dark appearance and a layout that works on desktop and mobile.
-  Mobile uses one full-height left sidebar, opened by the top-left menu in every
-  workspace. Agent comes first when available, followed by Chat, Results and Jobs.
-  Chat starts a new conversation; existing chats remain in search/history/pins
+- **Post inbox and Projects**: ivory/rust and warm dark paper surfaces, independent
+  Agent asks on the left and the selected thread on the right. All/Unread/For later
+  filters use actual unread evidence and browser-local bookmarks. Projects sit
+  beside Agent in the heading switcher and drawer: each ordinary standalone Hermes
+  conversation is a project, using native Pinned/Recents, search, new, rename, pin
+  and confirmed delete. No local grouping, membership or extra project level;
+  existing standalone history stays visible, Agent members stay Agent. Only For
+  later bookmarks are browser/device-local references. See [boundaries](docs/post-projects.md).
+  Mobile workspace headers have one hamburger and a static title; all workspace
+  switching and project search live in the single drawer (⌘K / Ctrl+K also searches).
+  Agent threads show only Back to Agent, title/model and contextual actions—no
+  hamburger or duplicate navigation in overflow. Return to the inbox to open the
+  drawer by button; the existing edge swipe still opens that same drawer.
+  Agent comes first when available, followed by Projects, Results and Jobs.
+  New project starts a native conversation; existing projects remain in search/history/pins
   with their activity indicators. Settings, account and sign out sit in the footer.
   Results jobs and scheduled jobs are selected in the same
   sidebar, with no bottom tabs or More sheet. An **experimental** exact-left-edge
   swipe also opens it (on iOS, only in the installed PWA); physical iPhone testing
   remains required before merge. See the [trial boundaries and acceptance gate](docs/experimental-conversation-drawer.md).
-  Desktop keeps its rail and workspace sidebars, with Settings pinned at the
-  bottom of the gutter. Settings retains per-device notifications and on-demand
+  Desktop uses a single left heading switcher, search and new, without an extra rail,
+  hamburger or duplicate footer navigation. The Agent inbox stays left with the
+  same width even without selection or asks; its right pane quietly says Select
+  a thread. Projects, Results and Jobs retain their workspace sidebars. Settings retains account controls, per-device notifications and on-demand
   quota. The composer fits the keyboard viewport without reserving tab space.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png">
-  <img src="docs/screenshots/chat-light.png" alt="Agora showing a conversation, chat search, tool activity, and a background task" width="1280">
-</picture>
+Post acceptance captures are generated from the real Vue app using fictional
+HTTP/WebSocket fixtures; see [the evidence command](docs/post-projects.md#verification).
 
-*The application with sample conversation data. The screenshot follows your light or dark appearance.*
+Standalone Projects in the same Post shell, with fictional conversation data:
+
+![Classic chat in the light Post theme](docs/screenshots/chat-light.png)
+![Classic chat in the dark Post theme](docs/screenshots/chat-dark.png)
+
+See [Post inbox, mobile threads and Projects screenshots](docs/post-projects.md#screenshots).
 
 ## Run on your laptop
 
@@ -301,7 +322,8 @@ your server or include your conversation history.
 | `src/hermes/api.ts`, `gateway.ts`, `types.ts` | Hermes HTTP and WebSocket contracts. |
 | `src/hermes/transcript.ts`, `media.ts` | History normalization and image loading. |
 | `src/ResultsView.vue`, `src/hermes/results.ts` | Read-only scheduled outputs, evidence-based status, bounded reads, and run inspection. |
-| `src/theme.css`, `src/style.css` | System appearance and shared layout. |
+| `src/theme.css`, `src/style.css`, `src/post.css` | System appearance, shared layout and Post inbox/project presentation. |
+| `src/local-workspaces.ts` | Scoped browser-local For later references only; no project groups or transcripts. |
 | `server/` | Local/hosted login, authenticated API/WebSocket forwarding, and production serving. |
 | `tests/` | Interface, transport, protocol, authentication, and recovery tests. |
 
@@ -462,7 +484,7 @@ Sign-in stays in Agora's existing flow; image previews and downloads are unchang
 Agora keeps access/refresh tokens in the bridge's server-side session cache. Drafts,
 transcripts, and unread markers are not persisted in browser storage. Hermes
 retains saved conversation history.
-Only the last-opened classic chat's stored ID and profile are remembered locally, scoped
+Classic recovery remembers only the last-opened chat's stored ID and profile, scoped
 to the resolved Hermes endpoint, launch profile, and authenticated principal IDs
 (or the ungated dashboard). No titles, messages or tokens are saved. If scope or
 principal metadata is unavailable, local restoration is skipped; explicit chat
@@ -508,7 +530,7 @@ editor. Hermes memory and its approval policy remain unchanged.
 
 ## Cron jobs
 
-Open **Cron jobs** in the left rail. Jobs belong to the current chat's Hermes
+Choose **Jobs** in the heading switcher or navigation drawer. Jobs belong to the current chat's Hermes
 profile, or Hermes's active profile before a chat is selected. Use **+** to create
 one; schedules accept cron expressions, intervals (for example `every 30m`), or
 one-time dates. Hermes validates and executes the schedule. Optional execution

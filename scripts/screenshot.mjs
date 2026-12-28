@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { readyChatActions } from './shell-actions.mjs'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
@@ -77,6 +78,7 @@ try {
     window.Notification = NotificationMock
   })
   const errors = []
+  const revisions = new Map()
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
@@ -98,11 +100,26 @@ try {
     else if (url.pathname === '/api/fs/read-data-url') result = { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ5sAAAAASUVORK5CYII=' }
     else if (url.pathname === '/api/status') result = { auth_required: true }
     else if (url.pathname === '/api/auth/me') result = { display_name: 'Demo operator' }
-    else if (url.pathname === '/api/sessions') result = { sessions, total: sessions.length }
+    else if (url.pathname === '/api/sessions') { const listed = url.searchParams.get('pinned') === 'true' ? sessions.filter(session => session.pinned) : sessions; result = { sessions: listed, total: listed.length } }
     else if (url.pathname === '/api/sessions/search') result = { results: [] }
     else if (url.pathname === '/api/sessions/notes/messages') { await new Promise(done => setTimeout(done, 200)); result = { session_id: 'notes', profile: 'default', messages, pagination: { returned: messages.length, offset: 0, limit: 50 } } }
     else if (url.pathname === '/api/sessions/release/messages') result = { session_id: 'release', profile: 'default', messages, pagination: { returned: messages.length, offset: 0, limit: 50 } }
-    else if (/^\/api\/sessions\/[^/]+$/.test(url.pathname) && route.request().method() === 'GET') result = sessions.find(session => session.id === url.pathname.split('/').at(-1))
+    else if (/^\/api\/sessions\/[^/]+\/mutation-snapshot$/.test(url.pathname)) { const id = url.pathname.split('/')[3]; result = { session_id: id, exists: true, runtime_revision: revisions.get(id) || 0, runtime_generation: 1 } }
+    else if (/^\/api\/sessions\/[^/]+$/.test(url.pathname) && ['GET', 'PATCH'].includes(route.request().method())) {
+      result = sessions.find(session => session.id === url.pathname.split('/').at(-1))
+      if (route.request().method() === 'PATCH') {
+        const body = route.request().postDataJSON(), id = result.id
+        assert.deepEqual(Object.keys(body).sort(), ['expected_generation', 'expected_revision', 'pinned', 'profile', 'request_id'])
+        assert.equal(body.expected_revision, revisions.get(id) || 0)
+        assert.equal(body.expected_generation, 1)
+        assert.equal(body.profile, 'default')
+        assert.equal(typeof body.pinned, 'boolean')
+        assert.match(body.request_id, /^[0-9a-f-]{36}$/)
+        result.pinned = body.pinned
+        revisions.set(id, body.expected_revision + 1)
+        result = { ok: true, session_id: id, operation: 'sidebar', revision: revisions.get(id), execution_generation: 1, title: result.title, pinned: result.pinned }
+      }
+    }
     else if (url.pathname === '/api/auth/ws-ticket') result = { ticket: 'demo-ticket' }
     else throw new Error(`Unmocked screenshot API: ${url.pathname}`)
 
@@ -127,6 +144,7 @@ try {
       else if (request.method === 'session.active_list') result = { sessions: [{ id: 'runtime-interface', session_key: 'interface', status: 'working' }] }
       else if (request.method === 'session.resume') { const id = request.params.session_id; result = { session_id: `runtime-${id}`, stored_session_id: id, info: { title: sessions.find(session => session.id === id)?.title, profile_name: 'default', running: false } } }
       else if (request.method === 'approval.pending') result = { approvals: [] }
+      else if (request.method === 'process.list') result = { processes: [] }
       else if (request.method === 'subagent.list') result = { subagents: [{ subagent_id: 'changelog', goal: 'Review the changelog and check that the release notes cover the recent changes.', status: changelogFinished ? 'completed' : 'running', tool_count: 4, last_tool: 'read_file' }] }
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
     })
@@ -150,15 +168,16 @@ try {
   await page.getByRole('heading', { name: 'Release checklist', exact: true }).waitFor()
   await page.getByText('Review the changelog and check that the release notes cover the recent changes.', { exact: true }).waitFor({ state: 'attached' })
   await page.locator('textarea:not([disabled])').waitFor()
-  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
+  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor({ state: 'attached' })
   const composer = page.locator('textarea')
   assert.equal(await composer.evaluate(element => getComputedStyle(element).fontSize), '15px', 'Desktop composer typography must stay unchanged.')
   assert.equal(await page.locator('body').evaluate(element => getComputedStyle(element).position), 'fixed', 'The document must be pinned; overflow hidden alone is not sufficient in iOS standalone.')
-  const railTop = await page.locator('.app-rail').evaluate(element => element.getBoundingClientRect().top)
+  assert.equal(await page.locator('.app-rail').count(), 0)
+  const headingTop = await page.locator('.conversation-header').evaluate(element => element.getBoundingClientRect().top)
   await page.evaluate(() => window.scrollTo(0, innerHeight))
   assert.equal(await page.evaluate(() => scrollY), 0, 'Only application panels may scroll.')
   await page.locator('.transcript').evaluate(element => { element.scrollTop = 0 })
-  assert.equal(await page.locator('.app-rail').evaluate(element => element.getBoundingClientRect().top), railTop, 'Transcript scrolling must not move navigation.')
+  assert.equal(await page.locator('.conversation-header').evaluate(element => element.getBoundingClientRect().top), headingTop, 'Transcript scrolling must not move heading navigation.')
   assert.equal(await page.locator('.conversation-header').evaluate(element => getComputedStyle(element).backdropFilter), 'none', 'The header must not blur the transcript.')
   const emptyHeight = await composer.evaluate(element => element.clientHeight)
   await composer.fill(Array.from({ length: 10 }, () => 'A longer message line.').join('\n'))
@@ -183,7 +202,8 @@ try {
   const output = resolve(process.env.AGORA_EVIDENCE_DIR || 'docs/screenshots')
   await mkdir(output, { recursive: true })
   assert.equal(await page.locator('[aria-label="Memory"], [aria-label="Memory sections"], .memory-view, .memory-state-view').count(), 0)
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const chooseWorkspace = value => page.locator('.workspace-switcher:visible').selectOption(value)
+  await chooseWorkspace('settings')
   await page.getByRole('button', { name: /Provider quota/ }).click()
   await page.getByText('76% left', { exact: true }).waitFor()
   await page.getByRole('combobox', { name: 'Quota provider' }).selectOption('anthropic')
@@ -193,19 +213,22 @@ try {
   await page.screenshot({ path: `${output}/settings-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.screenshot({ path: `${output}/settings-dark.png` })
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await chooseWorkspace('chat')
   await composer.waitFor()
   await page.emulateMedia({ colorScheme: 'light' })
   await page.screenshot({ path: `${output}/chat-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.screenshot({ path: `${output}/chat-dark.png` })
+  await page.mouse.move(0, 0)
   await composer.focus()
   await page.keyboard.press('Meta+k')
-  const switcher = page.getByRole('dialog', { name: 'Switch chat' })
+  const switcher = page.getByRole('dialog', { name: 'Switch project' })
   await switcher.waitFor()
-  const switcherInput = page.getByRole('combobox', { name: 'Find a chat' })
+  const switcherInput = page.getByRole('combobox', { name: 'Find a project' })
   assert.ok(await switcherInput.evaluate(element => element === document.activeElement))
+  await page.waitForFunction(() => document.querySelectorAll('.conversation-switcher [role="option"]').length === 5)
   await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Find a project"]').getAttribute('aria-activedescendant') === 'switcher-option-1')
   assert.equal(await switcherInput.getAttribute('aria-activedescendant'), 'switcher-option-1')
   await switcherInput.fill('Release')
   await page.waitForFunction(() => document.querySelectorAll('.conversation-switcher [role="option"]').length === 1)
@@ -216,14 +239,14 @@ try {
   await page.keyboard.press('Escape')
   await switcher.waitFor({ state: 'hidden' })
   assert.ok(await composer.evaluate(element => element === document.activeElement))
-  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
+  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor({ state: 'attached' })
   const pinned = page.locator('.pinned-tasks')
   const pinnedTop = await pinned.evaluate(element => element.getBoundingClientRect().top)
   await page.locator('.transcript').evaluate(element => { element.scrollTop = 0 })
   assert.equal(await pinned.evaluate(element => element.getBoundingClientRect().top), pinnedTop, 'Running tasks must stay pinned while scrolling.')
   await page.setViewportSize({ width: 390, height: 844 })
   const controlsFit = await page.evaluate(() => {
-    const controls = [...document.querySelectorAll('.setting-control, .composer-bottom > button')]
+    const controls = [...document.querySelectorAll('.composer-options-trigger, .attach-image, .composer-bottom > button')]
     return controls.every(element => {
       const bounds = element.getBoundingClientRect()
       return bounds.left >= 0 && bounds.right <= innerWidth
@@ -335,7 +358,7 @@ try {
   await page.getByText('Ready for review.', { exact: true }).waitFor()
   assert.equal(await thinking.evaluate(element => element.open), true, 'Reply streaming must not collapse a trace the user opened.')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-release', payload: {} } }))
-  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
+  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor({ state: 'attached' })
   assert.ok(await page.locator('.activity-reasoning').count() >= 2, 'Live reasoning must survive completion recovery when history omits it.')
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -354,7 +377,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.screenshot({ path: `${output}/image-attachment-mobile-dark.png` })
-  await page.getByRole('button', { name: 'Send ↑', exact: true }).click()
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
   await page.locator('.user-images img').waitFor()
   assert.equal(imageUploads.length, 1)
   assert.equal(imageUploads[0].content_base64, imageBytes.toString('base64'))
@@ -363,7 +386,7 @@ try {
   await page.locator('.attachment-preview').waitFor({ state: 'detached' })
   messages.push({ id: 6, role: 'user', content: 'What is in this image?\n@image:/uploads/screenshot.png\n[screenshot]' })
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-release', payload: {} } }))
-  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor()
+  await page.locator('select[aria-label="Model"]:not([disabled])').waitFor({ state: 'attached' })
   await page.locator('.user-images img').waitFor()
   const recoveredBubble = page.locator('.message.user').last()
   assert.ok((await recoveredBubble.innerText()).includes('What is in this image?'))
@@ -413,7 +436,7 @@ try {
 
   if (errors.length) throw new Error(errors.join('\n'))
 
-  await page.getByRole('button', { name: 'Cron jobs', exact: true }).click()
+  await chooseWorkspace('cron')
   await page.getByRole('heading', { name: 'Daily briefing', exact: true }).waitFor()
   await page.getByRole('button', { name: 'View chat' }).click()
   await page.getByRole('dialog', { name: 'Run chat' }).getByText('The project checks pass.', { exact: false }).waitFor()
@@ -455,7 +478,7 @@ try {
   await runDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await chooseWorkspace('chat')
   const projectRow = page.locator('.session-row').filter({ hasText: 'Project notes' })
   await page.mouse.move(0, 0)
   const titleWidth = await projectRow.locator('.session-title').evaluate(element => element.getBoundingClientRect().width)
@@ -464,15 +487,17 @@ try {
   await projectRow.hover()
   assert.equal(await projectRow.locator('.session-title').evaluate(element => element.getBoundingClientRect().width), titleWidth, 'Hovering must overlay the pin without moving the title.')
   assert.equal(await projectRow.locator('.conversation-pin').evaluate(element => getComputedStyle(element).opacity), '1')
-  await projectRow.getByRole('button', { name: 'Pin chat', exact: true }).click()
+  await projectRow.getByRole('button', { name: 'Pin project', exact: true }).click()
   const pinnedSection = page.getByRole('region', { name: 'Pinned', exact: true })
   await pinnedSection.getByText('Project notes', { exact: true }).waitFor()
   assert.equal(await page.locator('.conversation-header h1').innerText(), 'Release checklist', 'Pinning a row must not open it.')
+  await page.waitForFunction(async () => (await (await fetch('/api/sessions/notes?profile=work')).json()).pinned === true)
   await page.reload()
   await pinnedSection.getByText('Project notes', { exact: true }).waitFor()
-  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('agora.pinned-conversations'))['https://hermes.example.com']), [{ id: 'notes', profile: 'default' }])
-  await page.getByRole('button', { name: 'Switch chat', exact: true }).click()
-  await page.getByRole('dialog', { name: 'Switch chat' }).waitFor()
+  assert.equal(sessions.find(session => session.id === 'notes').pinned, true, 'Pin survives reload through the native fixture API, not browser storage.')
+  assert.equal(await page.evaluate(() => localStorage.getItem('agora.pinned-conversations')), null)
+  await page.getByRole('button', { name: 'Search projects', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Switch project' }).waitFor()
   assert.ok((await page.locator('.switcher-option').first().innerText()).includes('Project notes'), 'Pins should also lead the conversation switcher.')
   await page.keyboard.press('Escape')
   const groupOrder = () => page.locator('.session-group').evaluateAll(groups => groups.map(group => group.getAttribute('aria-label')))
@@ -481,20 +506,19 @@ try {
   await page.waitForFunction(() => new URLSearchParams(location.search).get('session') === 'notes')
   assert.deepEqual(await groupOrder(), originalGroupOrder, 'Pinned group must stay in place while loading a pinned chat.')
   await page.getByRole('heading', { name: 'Project notes', exact: true }).waitFor()
-  await page.locator('.header-actions .conversation-pin:not([disabled])').waitFor()
-  await pinnedSection.getByRole('button', { name: 'Unpin chat' }).waitFor({ state: 'visible' })
-  await page.getByRole('region', { name: 'Today', exact: true }).locator('.session').filter({ hasText: 'Release checklist' }).click()
+  await readyChatActions(page, 'Unpin project')
+  await pinnedSection.getByRole('button', { name: 'Unpin project' }).waitFor({ state: 'visible' })
+  await page.getByRole('region', { name: 'Recents', exact: true }).locator('.session').filter({ hasText: 'Release checklist' }).click()
   await page.getByRole('heading', { name: 'Release checklist', exact: true }).waitFor()
-  assert.deepEqual(await groupOrder(), originalGroupOrder, 'Returning to Today must not move pinned rows.')
-  await page.locator('.thinking-trace .thinking-icon').waitFor()
-  await page.locator('.tool-group .tool-icon').first().waitFor()
-  await page.locator('.header-actions .conversation-pin:not([disabled])').waitFor()
+  assert.deepEqual(await groupOrder(), originalGroupOrder, 'Returning to Recents must not move pinned rows.')
+  await page.locator('.turn-activity > summary').first().waitFor()
+  await readyChatActions(page)
   await page.screenshot({ path: `${output}/pinned-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Open navigation' }).click()
   await pinnedSection.locator('.session-row').hover()
-  await pinnedSection.getByRole('button', { name: 'Unpin chat' }).click()
+  await pinnedSection.getByRole('button', { name: 'Unpin project' }).click()
   await pinnedSection.waitFor({ state: 'detached' })
   await page.screenshot({ path: `${output}/pins-mobile-dark.png` })
 
@@ -502,30 +526,25 @@ try {
   await page.setViewportSize({ width: 1280, height: 960 })
   assert.equal(await page.evaluate(() => window.notificationPermissionRequests), 0, 'Permission must not be requested automatically.')
   const notificationButton = page.getByRole('button', { name: 'Enable response notifications' })
-  const quotaButton = page.getByRole('button', { name: 'Provider quota', exact: true })
-  const actionStyle = element => { const style = getComputedStyle(element); return [style.width, style.height, style.padding, style.color, style.fontSize, style.backgroundColor] }
-  await page.mouse.move(0, 0)
-  assert.deepEqual(await notificationButton.evaluate(actionStyle), await quotaButton.evaluate(actionStyle), 'Sidebar actions should share dimensions and styling.')
-  await notificationButton.hover()
-  const notificationHover = await notificationButton.evaluate(actionStyle)
-  await quotaButton.hover()
-  assert.deepEqual(notificationHover, await quotaButton.evaluate(actionStyle), 'Notification and quota hover styles must match.')
+  await chooseWorkspace('settings')
+  assert.equal(await page.locator('.sidebar .notification-control, .sidebar .provider-quota').count(), 0, 'Notifications and quota belong in Settings, not the contextual column.')
+  await page.getByRole('button', { name: /Provider quota/ }).click({ trial: true })
   await notificationButton.click()
   await page.getByRole('button', { name: 'Disable response notifications' }).waitFor()
   assert.equal(await page.evaluate(() => window.notificationPermissionRequests), 1)
   await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }))
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  assert.equal(await page.locator('.workspace-switcher').inputValue(), 'settings')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
   await page.waitForFunction(() => window.notificationCalls.length === 1)
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
   assert.equal(await page.evaluate(() => window.notificationCalls[0].title), 'Hermes response ready')
   await page.evaluate(() => window.notificationCalls[0].onclick())
   await page.getByRole('heading', { name: 'Project notes', exact: true }).waitFor()
-  await page.locator('.header-actions .conversation-pin:not([disabled])').waitFor()
+  await readyChatActions(page)
   assert.equal(new URL(page.url()).searchParams.get('session'), 'notes', 'Notification click must open its conversation.')
   assert.equal(await page.evaluate(() => window.notificationCalls.length), 1, 'Duplicate completion must not create a second notification.')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 'runtime-notes', seq: 901, payload: { text: 'Checking the project.' } } }))
-  await page.getByRole('button', { name: 'Steer ↑', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Steer', exact: true }).waitFor()
   await composer.fill('Check the logs first')
   const promptsBeforeSteer = imagePrompts.length
   await composer.press('Enter')
@@ -536,8 +555,10 @@ try {
   assert.ok(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), 'Stop must remain available after steering.')
   await page.getByText('Check the logs first', { exact: true }).waitFor()
   await page.screenshot({ path: `${output}/steer-dark.png` })
+  await chooseWorkspace('settings')
   await page.getByRole('button', { name: 'Disable response notifications' }).click()
   await page.getByRole('button', { name: 'Enable response notifications' }).waitFor()
+  await chooseWorkspace('chat')
   await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true }))
 
   messages.push({ id: 7, role: 'user', content: 'Sent from another interface.' })
@@ -562,8 +583,9 @@ try {
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.emulateMedia({ colorScheme: 'light' })
   resultsFixture = true
-  assert.deepEqual(await page.locator('.app-rail button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Chat', 'Results', 'Cron jobs', 'Settings'])
-  await page.getByRole('button', { name: 'Results', exact: true }).click()
+  assert.equal(await page.locator('.app-rail').count(), 0)
+  assert.deepEqual(await page.locator('.workspace-switcher option').evaluateAll(options => options.map(option => option.value)), ['chat', 'results', 'cron', 'settings'])
+  await chooseWorkspace('results')
   const resultsView = page.getByRole('region', { name: 'Results', exact: true })
   const resultNavigation = page.getByRole('navigation', { name: 'Result jobs', exact: true })
   await resultsView.getByRole('heading', { name: 'Your morning briefing', exact: true }).waitFor()
@@ -615,9 +637,9 @@ try {
   await resultsView.getByRole('button', { name: 'Manage job', exact: true }).click()
   await page.locator('.cron-job-heading h2').filter({ hasText: 'Weekly review' }).waitFor()
   assert.ok((await page.getByRole('navigation', { name: 'Scheduled jobs' }).locator('.selected').innerText()).includes('Weekly review'))
-  await page.getByRole('button', { name: 'Results', exact: true }).click()
+  await chooseWorkspace('results')
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole('button', { name: 'Open results navigation', exact: true }).click()
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await resultNavigation.getByRole('button', { name: 'All results', exact: true }).click()
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.ok(await resultsView.evaluate(element => element.scrollWidth <= element.clientWidth), 'Results must fit mobile.')

@@ -25,6 +25,11 @@ function renderApp() {
   return host
 }
 
+function chooseWorkspace(host: HTMLElement, value: string) {
+  const control = host.querySelector<HTMLSelectElement>('[aria-label="Workspace"]')!
+  control.value = value; control.dispatchEvent(new Event('change'))
+}
+
 function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
   let client!: ChatClient
   vi.spyOn(ChatClient.prototype, 'start').mockImplementation(async function (this: ChatClient) {
@@ -39,15 +44,49 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('uses one desktop workspace heading and one conversation action menu', async () => {
+    window.history.replaceState(null, '', '/?view=chat')
+    const { host } = mountApp()
+    await nextTick()
+    expect(host.querySelectorAll('.sidebar [aria-label="Workspace"]')).toHaveLength(1)
+    expect(host.querySelector('.conversation-header [aria-label="Workspace"]')).toBeNull()
+    expect(host.querySelector('.drawer-chat-actions, .drawer-footer, .drawer-destinations, .project-destinations')).toBeNull()
+    expect(host.querySelector('.conversation-header [aria-label="Open navigation"]')).toBeNull()
+    expect(host.querySelector('option[value="chat"]')?.textContent).toBe('Projects')
+    expect(host.querySelector('option[value="new-project"], .project-index')).toBeNull()
+    const actions = host.querySelector<HTMLButtonElement>('[aria-label="Project actions"]')!
+    expect(actions).not.toBeNull()
+    actions.click(); await nextTick()
+    expect([...document.querySelectorAll('[role="menuitem"]')].map(button => button.textContent)).toEqual(['Pin project', 'Rename project', 'Delete project'])
+  })
+  it('uses native standalone history as Projects without touching obsolete local groups', async () => {
+    window.history.replaceState(null, '', '/?view=chat')
+    vi.spyOn(AgentChannel.prototype, 'enable').mockResolvedValue()
+    const key = `agora.workspaces:${JSON.stringify(['https://hermes.test', 'alice', 'work'])}`
+    localStorage.setItem(key, JSON.stringify({ version: 1, projects: [{ id: 'project-one', name: 'Fictional project', chats: [] }], bookmarks: [] }))
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'; client.state.launchProfile = 'work'
+    client.state.sessions = [{ id: 'existing', title: 'Existing standalone project', profile: 'work' }]
+    vi.spyOn(client, 'newChat').mockResolvedValue()
+    await nextTick(); await nextTick()
+    expect(host.querySelector('.session-title')?.textContent).toBe('Existing standalone project')
+    expect(host.textContent).not.toContain('Fictional project')
+    expect(host.querySelector('option[value="project-one"]')).toBeNull()
+    host.querySelector<HTMLButtonElement>('.heading-new')!.click()
+    expect(client.newChat).toHaveBeenCalledOnce()
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(key)!).projects[0].chats).toEqual([])
+  })
   it('returns to an already selected chat without resuming it or disturbing the draft', async () => {
     const { host, client } = mountApp()
     client.state.sessions = [{ id: 'stored', title: 'Current chat', profile: 'work' }]
     client.state.draft = 'Keep editing this draft'
     const open = vi.spyOn(client, 'open').mockResolvedValue()
     await nextTick()
-    host.querySelector<HTMLButtonElement>('.rail-settings')!.click()
+    chooseWorkspace(host, 'settings')
     await nextTick()
-    host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
+    const workspace = host.querySelector<HTMLSelectElement>('[aria-label="Workspace"]')!
+    workspace.value = 'chat'; workspace.dispatchEvent(new Event('change'))
     await nextTick()
     host.querySelector<HTMLButtonElement>('.session-row > .session')!.click()
     await nextTick()
@@ -74,8 +113,8 @@ describe('chat interface', () => {
     const switcherButton = host.querySelector<HTMLButtonElement>('.switcher-more')!
     const refreshing = client.refreshSessions()
     await nextTick()
-    expect(button.textContent).toBe('Load more chats')
-    expect(switcherButton.textContent).toBe('Load more chats')
+    expect(button.textContent).toBe('Load more projects')
+    expect(switcherButton.textContent).toBe('Load more projects')
     expect(button.disabled).toBe(false)
     expect(switcherButton.disabled).toBe(false)
     expect(host.querySelector('.switcher-notice[role="status"]')).toBeNull()
@@ -93,8 +132,8 @@ describe('chat interface', () => {
     resolve({ sessions: [{ id: 'older', title: 'Fictional older chat', profile: 'work' }], total: 60, offset: 20, limit: 20 })
     await more; await nextTick()
     expect(sessions).toHaveBeenLastCalledWith(undefined, 20)
-    expect(button.textContent).toBe('Load more chats')
-    expect(switcherButton.textContent).toBe('Load more chats')
+    expect(button.textContent).toBe('Load more projects')
+    expect(switcherButton.textContent).toBe('Load more projects')
   })
 
   it.each(['/?view=memory', '/?view=memory&session=stored'])('normalizes the retired Memory URL %s without mounting a memory workspace', async url => {
@@ -132,7 +171,7 @@ describe('chat interface', () => {
     ownerState.model = 'changed-thread-model'; await nextTick()
     expect(header.querySelector('.thread-model')?.textContent).toBe('changed-thread-model')
     ownerState.selected = 'different'; await nextTick()
-    expect(header.querySelector('.thread-model')).toBeNull()
+    expect(host.querySelector('.conversation-heading .thread-model')).toBeNull()
   })
   it('keeps thread replies inline and settings-free while retaining named messages and classic settings', async () => {
     const state = reactive(initialState())
@@ -167,7 +206,7 @@ describe('chat interface', () => {
     await nextTick()
     expect(host.querySelector('.message-author')?.textContent).toBe('You')
   })
-  it.each(['rail', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
+  it.each(['workspace', 'switcher', 'history'])('preserves the uncertain-send fence when returning to classic through %s', async route => {
     window.history.replaceState(null, '', '/')
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     Object.defineProperties(HTMLDialogElement.prototype, {
@@ -191,19 +230,21 @@ describe('chat interface', () => {
     }
     await nextTick()
     expect(host.querySelector('.agent-workspace')).not.toBeNull()
-    const agentButton = host.querySelector<HTMLButtonElement>('.agent-destination')!
-    await vi.waitFor(() => expect(agentButton.getAttribute('aria-current')).toBe('page'))
-    expect(agentButton.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(2)
+    const workspace = host.querySelector<HTMLSelectElement>('.agent-channel [aria-label="Workspace"]')!
+    await vi.waitFor(() => expect(workspace.value).toBe('agent'))
     ownerState.uncertain = true
     client.state.draft = 'Do not resend the ambiguous followup'
     expect(client.state.uncertain).toBe(false)
-    if (route === 'rail') host.querySelector<HTMLButtonElement>('.app-rail [aria-label="Chat"]')!.click()
+    if (route === 'workspace') {
+      const workspace = host.querySelector<HTMLSelectElement>('[aria-label="Workspace"]')!
+      workspace.value = 'chat'; workspace.dispatchEvent(new Event('change'))
+    }
     else if (route === 'switcher') {
       client.state.sessions = [{ id: 'stored', profile: 'work', title: 'Unconfirmed Agent chat' }]
       vi.spyOn(client, 'open').mockResolvedValue()
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
       await nextTick()
-      host.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+      host.querySelector<HTMLButtonElement>('[aria-label="Close project switcher"]')!.click()
       await nextTick()
       expect(host.querySelector('.agent-workspace')).not.toBeNull()
       expect(client.state.uncertain).toBe(false)
@@ -238,16 +279,16 @@ describe('chat interface', () => {
     cleanup = () => { unmount(); window.history.replaceState(null, '', '/') }
     await nextTick(); await nextTick()
     expect(enable).toHaveBeenCalledOnce()
-    expect(host.querySelector('[aria-label="Agent"]')).not.toBeNull()
+    expect(host.querySelector('.workspace-switcher option[value="agent"]')).not.toBeNull()
     expect(host.querySelector<HTMLElement>('.agent-workspace')?.style.display).toBe(defaultAgent ? '' : 'none')
     expect(vi.mocked(ChatClient.prototype.start).mock.calls[0]?.[1]).toEqual({ restoreLastChat: !defaultAgent })
     if (path.includes('thread=')) expect(open).toHaveBeenCalledWith('stored')
-    host.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+    chooseWorkspace(host, 'settings')
     await nextTick()
     expect(host.querySelector('[aria-label="Agent view"]')).toBeNull()
     expect(host.querySelector('.settings-content')?.textContent).not.toContain('Experimental')
     expect(client.state.draft).toBe('Classic draft')
-    expect(host.textContent).not.toContain('For later')
+    expect(host.querySelector('.inbox-filters')?.textContent).toContain('For later')
   })
   it.each([false, true])('shows an aggregate unread dot on the Agent sidebar destination (mobile=%s)', async mobile => {
     window.history.replaceState(null, '', '/?view=chat')
@@ -264,7 +305,8 @@ describe('chat interface', () => {
     cleanup = () => { unmount(); window.history.replaceState(null, '', '/') }
     client.state.principal = 'alice'; client.state.launchProfile = 'work'
     await nextTick(); await nextTick()
-    const destination = host.querySelector<HTMLButtonElement>('.agent-destination')!
+    const destination = host.querySelector<HTMLElement>(mobile ? '.agent-destination' : '.workspace-control')!
+    const control = () => mobile ? destination : destination.querySelector('select')!
     expect(destination.querySelector('.unread-reply')).toBeNull()
     channel.state.entries = [
       { id: 'first', order: 1, created: 1, ask: 'First ask', unread: true },
@@ -272,14 +314,14 @@ describe('chat interface', () => {
     ]
     await nextTick()
     expect(destination.querySelectorAll('.unread-reply')).toHaveLength(1)
-    const description = destination.getAttribute('aria-describedby')
+    const description = control().getAttribute('aria-describedby')
     expect(description).toBeTruthy()
-    expect(host.querySelector(`#${description}`)?.textContent).toBe('Unread Agent replies')
+    expect(document.getElementById(description!)?.textContent).toBe('Unread Agent replies')
     channel.state.entries[0]!.unread = false; await nextTick()
     expect(destination.querySelector('.unread-reply')).not.toBeNull()
     channel.state.entries[1]!.unread = false; await nextTick()
     expect(destination.querySelector('.unread-reply')).toBeNull()
-    expect(destination.hasAttribute('aria-describedby')).toBe(false)
+    expect(control().hasAttribute('aria-describedby')).toBe(false)
     channel.state.entries[0]!.unread = true; await nextTick()
     channel.dispose(); await nextTick()
     expect(host.querySelector('.agent-destination .unread-reply')).toBeNull()
@@ -288,7 +330,9 @@ describe('chat interface', () => {
     vi.spyOn(HermesApi.prototype, 'sessions').mockResolvedValue({ sessions: [], total: 0 })
     vi.spyOn(HermesApi.prototype, 'session').mockResolvedValue({ id: 'stored', profile: 'work', pinned: 1 })
     const { host } = mountApp('ready', window.location.origin)
-    await vi.waitFor(() => expect(host.querySelector('.header-actions [aria-label="Unpin chat"]')).not.toBeNull())
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('[aria-label="Project actions"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain('Unpin project'))
   })
   it('hides subagent chats from the sidebar and switcher without dropping branches or pagination rows', async () => {
     localStorage.setItem('agora.pinned-conversations', JSON.stringify({ [window.location.origin]: [{ id: 'child', profile: 'work' }] }))
@@ -312,7 +356,7 @@ describe('chat interface', () => {
     expect([...host.querySelectorAll('.session-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
     expect(client.state.sessions).toHaveLength(4)
     expect(client.state.total).toBe(23)
-    host.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Search projects"]')!.click()
     await nextTick()
     const switcher = host.querySelector('.conversation-switcher')!
     expect([...switcher.querySelectorAll('.switcher-title')].map(el => el.textContent)).toEqual(['Human chat', 'Human branch', 'Older human chat'])
@@ -468,7 +512,31 @@ describe('chat interface', () => {
     expect(installedHost.querySelector('.conversation-edge')).toBeNull()
     expect(installedHost.querySelector('.sign-in-page')).not.toBeNull()
   })
-  it('puts Agent first in the mobile drawer, removes Memory/New chat, and uses Chat to start a new chat', async () => {
+  it('keeps mobile workspace navigation in one drawer and the thread header contextual', async () => {
+    window.history.replaceState(null, '', '/?view=agent')
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)', addEventListener() {}, removeEventListener() {} })))
+    let channel!: AgentChannel
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) { channel = this; this.state.enabled = true })
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    client.state.principal = 'alice'; client.state.launchProfile = 'work'
+    const unmount = cleanup
+    cleanup = () => { unmount(); window.history.replaceState(null, '', '/?view=chat') }
+    await nextTick(); await nextTick()
+    const header = host.querySelector('.conversation-header')!
+    expect(header.querySelector('h1')?.textContent).toBe('Agent')
+    expect(header.querySelectorAll('[aria-label="Open navigation"]')).toHaveLength(1)
+    expect(host.querySelector('[aria-label="Workspace"]')).toBeNull()
+    expect(header.querySelector('[aria-label="Search projects"], [aria-label="New ask"]')).toBeNull()
+    channel.state.selected = 'thread'
+    await nextTick()
+    expect(header.querySelector('[aria-label="Open navigation"]')).toBeNull()
+    expect(header.querySelector('[aria-label="Back to Agent"]')).not.toBeNull()
+    expect(header.querySelector('h1')?.textContent).toBe('Thread')
+    header.querySelector<HTMLButtonElement>('[aria-label="Thread actions"]')!.click(); await nextTick()
+    expect([...document.querySelectorAll('[role="menuitem"]')].map(node => node.textContent)).toEqual(['Save for later', 'Open chat'])
+  })
+  it('puts Agent and Projects in the mobile drawer without creating on navigation', async () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)', addEventListener() {}, removeEventListener() {} })))
     Object.defineProperties(HTMLDialogElement.prototype, {
@@ -493,7 +561,7 @@ describe('chat interface', () => {
     host.querySelector<HTMLButtonElement>('.drawer-destinations [aria-label="Results"]')!.click()
     await nextTick()
     const selector = host.querySelector<HTMLButtonElement>('.mobile-menu')!
-    expect(host.querySelector('.conversation-heading h1')?.textContent).toBe('Results')
+    expect(host.querySelector('.conversation-header h1')?.textContent).toBe('Results')
     selector.click()
     await nextTick()
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
@@ -507,11 +575,14 @@ describe('chat interface', () => {
     expect(sheet.open).toBe(false)
     host.querySelector<HTMLButtonElement>('.mobile-menu')!.click()
     await nextTick()
-    host.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Projects"]')!.click()
     await nextTick()
     expect(client.state.draft).toBe('Keep this draft')
     expect(client.state.runtime).toBe('runtime')
     expect(client.state.profile).toBe('work')
+    expect(create).not.toHaveBeenCalled()
+    host.querySelector<HTMLButtonElement>('.mobile-menu')!.click(); await nextTick()
+    host.querySelector<HTMLButtonElement>('[aria-label="New project"]')!.click(); await nextTick()
     expect(create).toHaveBeenCalledOnce()
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
@@ -539,7 +610,7 @@ describe('chat interface', () => {
     sheet.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
     await nextTick()
     expect(sheet.open).toBe(false)
-    expect(host.querySelector('.conversation-heading h1')?.textContent).toBe('Settings')
+    expect(host.querySelector('.conversation-header h1')?.textContent).toBe('Settings')
     expect(sheet.querySelector('[aria-label="Settings"]')?.getAttribute('aria-current')).toBe('page')
     expect(host.querySelector('.settings-view')?.textContent).toContain('Fictional operator')
     expect(host.querySelector('.settings-signout > svg')?.getAttribute('aria-hidden')).toBe('true')
@@ -615,7 +686,7 @@ describe('chat interface', () => {
     expect(row.querySelector('.session-process-indicator')?.getAttribute('aria-label')).toBe(label)
     expect(row.querySelector('.session-indicator')).toBeNull()
     expect(row.querySelector('.unread-reply')).not.toBeNull()
-    expect(row.querySelector('[aria-label="Pin chat"]')).not.toBeNull()
+    expect(row.querySelector('[aria-label="Pin project"]')).not.toBeNull()
     client.state.running = true
     await nextTick()
     expect(row.querySelector('.session-indicator')?.getAttribute('aria-label')).toBe('Running')
@@ -660,8 +731,8 @@ describe('chat interface', () => {
     await nextTick()
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
     expect(sheet.open).toBe(true)
-    await vi.waitFor(() => expect(sheet.querySelector('[aria-label="Unpin chat"]')).not.toBeNull())
-    sheet.querySelector<HTMLButtonElement>('[aria-label="Search chats"]')!.click()
+    await vi.waitFor(() => expect(sheet.querySelector('[aria-label="Unpin project"]')).not.toBeNull())
+    sheet.querySelector<HTMLButtonElement>('[aria-label="Search projects"]')!.click()
     await nextTick()
     const option = host.querySelector('.conversation-switcher [role="option"]')!
     const row = sheet.querySelector('.session-row')!
@@ -687,7 +758,7 @@ describe('chat interface', () => {
     client.state.unreadReplies = []
     await nextTick()
     for (const target of [option, row]) expect(target.querySelector('.session-indicator, .session-process-indicator, .unread-reply')).toBeNull()
-    switcherDialog.querySelector<HTMLButtonElement>('[aria-label="Close chat switcher"]')!.click()
+    switcherDialog.querySelector<HTMLButtonElement>('[aria-label="Close project switcher"]')!.click()
     await nextTick()
     expect(switcherDialog.open).toBe(false)
     expect(sheet.open).toBe(false)
@@ -723,8 +794,9 @@ describe('chat interface', () => {
     vi.spyOn(CronApi.prototype, 'history').mockImplementation(async id => ({ session_id: id, messages: [{ id: 1, role: 'assistant', content: 'Readable result' }], pagination: { offset: 0, returned: 1, limit: 50 } }))
     const { host, client } = mountApp()
     await nextTick()
-    expect([...host.querySelectorAll('.app-rail button')].map(button => button.getAttribute('aria-label'))).toEqual(['Chat', 'Results', 'Cron jobs', 'Settings'])
-    host.querySelector<HTMLButtonElement>('[aria-label="Results"]')!.click()
+    expect([...host.querySelectorAll('.workspace-switcher option')].map(option => option.getAttribute('value'))).toEqual(['chat', 'results', 'cron', 'settings'])
+    expect(host.querySelector('.app-rail')).toBeNull()
+    chooseWorkspace(host, 'results')
     await vi.waitFor(() => expect(host.textContent).toContain('Readable result'))
     const manageJob = () => [...host.querySelectorAll<HTMLButtonElement>('.result-card footer button')].find(button => button.textContent?.trim() === 'Manage job')!.click()
     const nav = host.querySelector('nav[aria-label="Result jobs"]')!
@@ -740,7 +812,8 @@ describe('chat interface', () => {
     await vi.waitFor(() => expect(runs).toHaveBeenCalledWith('work', 'b', 20))
     await vi.waitFor(() => expect(host.querySelector('.cron-job-heading')?.textContent).toContain('Exact job'))
     expect(runs).not.toHaveBeenCalledWith('work', 'a', 20)
-    host.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!.click(); await nextTick()
+    const workspace = host.querySelector<HTMLSelectElement>('[aria-label="Workspace"]')!
+    workspace.value = 'chat'; workspace.dispatchEvent(new Event('change')); await nextTick()
     expect(draft.value).toBe('Unsent draft')
     expect(client.state.selected).toBe('stored')
     vi.restoreAllMocks()
@@ -823,7 +896,7 @@ describe('chat interface', () => {
     client.state.sessions = [{ id: 'stored', title: 'Synthetic conversation', profile: 'work' }, { id: 'another', title: 'Another chat', profile: 'work' }]
     await nextTick()
     const row = [...host.querySelectorAll<HTMLElement>('.session-row')].find(row => row.textContent?.includes('Another chat'))!
-    row.querySelector<HTMLButtonElement>('[aria-label="Pin chat"]')!.click()
+    row.querySelector<HTMLButtonElement>('[aria-label="Pin project"]')!.click()
     await nextTick()
     expect(open).not.toHaveBeenCalled()
     const groups = host.querySelectorAll('.session-group')
@@ -831,10 +904,10 @@ describe('chat interface', () => {
     expect([...groups].map(group => group.getAttribute('aria-label'))).toEqual(['Pinned', 'Recents'])
     expect(groups[0]?.textContent).toContain('Another chat')
     expect(groups[1]?.textContent).not.toContain('Another chat')
-    await vi.waitFor(() => expect(groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')?.disabled).toBe(false))
+    await vi.waitFor(() => expect(groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin project"]')?.disabled).toBe(false))
     expect(update).toHaveBeenCalledWith('another', true, 'work', expect.any(Function))
     expect(localStorage.getItem('agora.pinned-conversations')).toBeNull()
-    groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin chat"]')!.click()
+    groups[0]!.querySelector<HTMLButtonElement>('[aria-label="Unpin project"]')!.click()
     await nextTick()
     expect(host.querySelector('[aria-label="Pinned"]')).toBeNull()
   })
@@ -1231,14 +1304,14 @@ describe('chat interface', () => {
     const open = vi.spyOn(client, 'open').mockResolvedValue()
     await nextTick()
     expect(host.querySelector('.sidebar input[type="search"], .chat-search')).toBeNull()
-    const searchButton = host.querySelector<HTMLButtonElement>('.sidebar-heading [aria-label="Search chats"]')!
+    const searchButton = host.querySelector<HTMLButtonElement>('.heading-search')!
     expect(searchButton.getAttribute('aria-haspopup')).toBe('dialog')
     expect(searchButton.getAttribute('aria-keyshortcuts')).toBe('Meta+K Control+K')
     expect(searchButton.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
     searchButton.focus(); searchButton.click()
     await nextTick()
     const palette = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
-    const input = palette.querySelector<HTMLInputElement>('[aria-label="Find a chat"]')!
+    const input = palette.querySelector<HTMLInputElement>('[aria-label="Find a project"]')!
     await vi.waitFor(() => expect(document.activeElement).toBe(input))
     expect(searchButton.getAttribute('aria-expanded')).toBe('true')
     input.value = 'deploy'
@@ -1346,7 +1419,8 @@ describe('chat interface', () => {
     const host = renderApp()
     await vi.waitFor(() => expect(host.querySelector('.session-title')?.textContent).toBe('Synthetic conversation'))
     expect(host.querySelector('.connection-status')).toBeNull()
-    expect(host.textContent).not.toContain('Synthetic operator')
+    chooseWorkspace(host, 'settings'); await nextTick()
+    expect(host.querySelector('.account-identity')?.textContent).toContain('Synthetic operator')
     expect(host.textContent).not.toContain('https://remote-hermes.test')
     expect(host.querySelector('.sign-in-page')).toBeNull()
     expect(host.querySelector('form[action="/auth/logout"]')).toBeNull()
@@ -1368,7 +1442,7 @@ describe('chat interface', () => {
     client.state.error = 'Synthetic connection failure'
     await nextTick()
     expect(login()?.textContent).toContain('Sign in with Hermes')
-    expect(host.querySelector('.sign-in-brand img')?.getAttribute('src')).toBe('/favicon-192.png')
+    expect(host.querySelector('.sign-in-brand, .sign-in-icon')).toBeNull()
     expect(new URL(login()!.href).searchParams.get('next')).toBe(window.location.pathname + window.location.search)
     expect(host.querySelector('.startup-page')).toBeNull()
     expect(host.textContent).not.toContain('https://remote-hermes.test')
@@ -1548,7 +1622,7 @@ describe('chat interface', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     expect(send).toHaveBeenCalledOnce()
     expect(steer).toHaveBeenCalledOnce()
-    expect(host.textContent).toContain('Steer ↑')
+    expect(host.querySelector('.send')?.getAttribute('aria-label')).toBe('Steer')
     expect(host.textContent).toContain('Stop')
   })
 

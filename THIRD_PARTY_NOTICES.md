@@ -1,3 +1,13 @@
+# Post fonts
+
+DM Sans (400/500/600/700) and DM Serif Display (400) are bundled unmodified
+from the approved Post reference in `public/fonts/`, under SIL Open Font License
+1.1. The respective copyright notices and full licenses are shipped beside them
+as `dm-sans-OFL.txt` and `dm-serif-display-OFL.txt`. No external font service is used.
+
+Sources: https://github.com/googlefonts/dm-fonts and
+https://github.com/google/fonts/tree/main/ofl/dmserifdisplay
+
 # Web Push
 
 The server uses unmodified `web-push` 3.6.7 (Mozilla Public License 2.0)

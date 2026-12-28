@@ -103,7 +103,7 @@ try {
   const second = await device()
   const oldRow = second.locator('.session-row').filter({ hasText: 'Fictional older favourite' })
   await oldRow.hover()
-  await oldRow.getByRole('button', { name: 'Unpin chat', exact: true }).click()
+  await oldRow.getByRole('button', { name: 'Unpin project', exact: true }).click()
   await second.waitForFunction(() => !document.querySelector('[aria-label="Pinned"]')?.textContent.includes('Fictional older favourite'))
   await main.evaluate(() => window.dispatchEvent(new Event('focus')))
   await main.waitForFunction(() => !document.querySelector('[aria-label="Pinned"]')?.textContent.includes('Fictional older favourite'))
@@ -155,18 +155,18 @@ try {
   const beforeConflict = writes.length
   conflictOnce = true
   await recentRow.hover()
-  await recentRow.getByRole('button', { name: 'Pin chat', exact: true }).click()
+  await recentRow.getByRole('button', { name: 'Pin project', exact: true }).click()
   await main.getByRole('button', { name: 'Retry pins', exact: true }).waitFor()
   assert.equal(writes.length, beforeConflict, 'A stale-revision refusal is not automatically replayed')
   assert.equal(rows.get('recent').pinned, false)
   await main.getByRole('button', { name: 'Retry pins', exact: true }).click()
   assert.equal(writes.length, beforeConflict, 'Retry pins verifies state without retrying the mutation')
   await recentRow.hover()
-  await recentRow.getByRole('button', { name: 'Pin chat', exact: true }).click()
+  await recentRow.getByRole('button', { name: 'Pin project', exact: true }).click()
   await main.locator('[aria-label="Pinned"] .session-title').filter({ hasText: 'Fictional recent chat' }).waitFor()
   await main.waitForFunction(() => {
     const row = [...document.querySelectorAll('.session-row')].find(row => row.textContent.includes('Fictional recent chat'))
-    return row?.querySelector('[aria-label="Unpin chat"]')?.disabled === false
+    return row?.querySelector('[aria-label="Unpin project"]')?.disabled === false
   })
   assert.equal(rows.get('recent').pinned, true)
   assert.equal(writes.length, beforeConflict + 1)

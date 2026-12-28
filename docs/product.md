@@ -82,16 +82,22 @@ desktop packaging is deferred.
 - Responsive layout, keyboard-accessible controls, visible focus, and sensible
   scrolling that does not drag a reader away from older messages.
   On mobile, one native full-height left drawer replaces all bottom tabs and
-  More. A compact top-left menu opens it from every workspace. Agent comes first
-  when available, followed by Chat, Results and Jobs. Chat starts a new conversation
-  without a duplicate New chat button; search/history/pins and activity indicators
+  More. Top-level headers use one hamburger and a static title, never a workspace
+  dropdown. Agent inbox search stays in the drawer and ⌘K / Ctrl+K; the always-visible
+  root composer needs no duplicate New ask button. Thread headers use only Back
+  to Agent, title/model and contextual overflow, with no hamburger or duplicate
+  navigation actions. Back returns to the inbox's drawer button; the existing
+  edge swipe still opens the same drawer from threads. Agent comes first
+  when available, followed by Projects, Results and Jobs. New project starts a native conversation;
+  Projects navigation retains the current one. Search/history/pins and activity indicators
   retain access to existing chats. Settings, the Hermes identity and sign out form
   its footer. Workspace-specific result jobs (including All results) and
   scheduled jobs use the same drawer, not duplicate selectors in the main body.
   Selection, Escape and backdrop close it idempotently and restore focus.
   Settings remains the workspace for per-device notifications and collapsed,
-  on-demand quota. Desktop retains its New chat control, permanent rail/sidebar and bottom Settings
-  cog. Chat drafts, attachments and runtime/profile state remain owned by the
+  on-demand quota. Post desktop uses one left heading switcher, no hamburger or
+  duplicate footer navigation; Projects, Results and Jobs retain their
+  workspace sidebars. Chat drafts, attachments and runtime/profile state remain owned by the
   existing controllers. The composer uses the available viewport and safe area,
   with no tab reservation. The existing experimental swipe and button fallback
   retain their physical-iOS acceptance boundary.
@@ -117,7 +123,7 @@ opt-in preference. There is no Settings checkbox or disabling toggle. It does no
 change or classify existing classic chats. Each root ask is an independent
 ordinary Hermes chat. Confirmed Agent members are excluded from Pinned, Recents
 and the ordinary chat switcher; explicit chat links, thread **Open chat**, and
-classic **Chat** navigation remain available. Followups, Stop and input
+internal classic recovery remain available. Followups, Stop and input
 requests stay bound to that chat. Desktop side threads and mobile full-screen
 threads reuse the rich chat surface and existing sidebar. The Node bridge and
 verified stable scope are required; missing scope or unsupported installations
@@ -135,8 +141,8 @@ The Agent sidebar entry also shows one dot while known unread replies remain,
 including in the mobile drawer and while another workspace is open.
 Only the visible thread following the latest messages is marked read; read state
 survives reloads and is shared by devices in that same authenticated scope.
-Hermes titles are cached, never rewritten to classify chats. For later/save stays
-out of scope. Older bridges retain the bounded preview/session-local fallback.
+Hermes titles are cached, never rewritten to classify chats. For later bookmarks
+are explicitly browser-local, reference-only UI metadata. Older bridges retain the bounded preview/session-local fallback.
 See [contracts, lifecycle and evidence](experimental-agent-view.md).
 
 Agent remembers the explicitly applied model/provider choice for new asks in its
@@ -148,6 +154,20 @@ send using the default; choose another model or resolve the confirmation first.
 Existing threads keep their own Hermes model. A compact, read-only model label
 appears beneath the thread title on desktop and mobile, without adding model
 selectors to the thread composer. Unknown models are omitted, not guessed.
+
+## Post and Projects
+
+Post implements the approved ivory/rust request inbox and warm dark counterpart,
+with Agent home, separate root/reply composers and desktop split/mobile list-thread
+navigation. Desktop keeps the same left inbox width and position even without a
+selection or asks, with a quiet outline icon and “Select a thread” on the right;
+mobile remains inbox-only until selected. Projects is native standalone Hermes
+conversation history with Pinned/Recents, search, new, rename, pin and confirmed
+delete. There is no Chats destination, grouping, membership metadata, move action
+or extra project level. Existing standalone history stays visible without
+migration; Agent members stay Agent. Only For later bookmarks use scoped local
+reference metadata. No shared context, models, repositories or execution settings are implied. See
+[Post persistence, contracts and acceptance](post-projects.md).
 
 ## Deferred
 
@@ -170,6 +190,10 @@ notices in stored history are distinguished from user messages.
 Running tasks stay pinned above the composer while the transcript scrolls.
 When a task finishes, its card is placed at that point in the conversation.
 
-The composer offers model and reasoning-effort choices for the current session.
-Hermes supplies the model inventory and remains authoritative for applied
-settings. Guarded model switches require explicit confirmation.
+The shared composer is one row for empty and short one-line drafts: a 54px form
+on desktop and 56px on phones, with 44px phone action targets and an icon-only,
+accessibly named Send/Steer arrow. Longer content grows to the existing scrolling
+cap. Agent asks and Projects expose model/reasoning through one Message options
+icon; replies stay settings-free. Hermes supplies the inventory and remains
+authoritative for applied settings. Guarded switches require explicit confirmation;
+decisions and errors stay visible outside options.

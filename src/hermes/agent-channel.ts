@@ -480,11 +480,11 @@ export class AgentChannel {
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent metadata is unavailable.' }
     finally { if (this.current(generation) && read === this.read) this.state.loading = false }
   }
-  async launch() {
+  async launch(onMapped?: (id: string) => void) {
     const root = this.state.root
     if (!root || !this.state.modelReady || this.state.modelRestoring || this.state.busy || this.state.recovery || !this.state.loaded || (!root.state.draft.trim() && !root.state.images.length) || root.state.settingsPending || root.state.modelConfirmation || root.state.connection !== 'ready') return
     if (slashCommand(root.state.draft.trim())) { this.state.error = 'Run slash commands in a chat or thread. Your root draft is retained.'; return }
-    const generation = this.generation, draft = root.state.draft, images = root.state.images
+    const generation = this.generation, opening = this.opening, draft = root.state.draft, images = root.state.images
     this.state.busy = true; this.state.error = ''
     let started = false, mapped = false
     try {
@@ -514,6 +514,7 @@ export class AgentChannel {
       await this.map(root, generation, draft)
       if (!this.current(generation)) return
       mapped = true
+      if (opening === this.opening) onMapped?.(root.state.selected)
       const next = await this.create(true)
       if (!this.current(generation)) { next.dispose(); return }
       await this.installRoot(next)
@@ -663,6 +664,25 @@ export class AgentChannel {
         this.readWatermarks.set(id, watermark)
         void this.persistRead(id)
       }
+    }
+  }
+  readConversation(client: AgentClient): void {
+    if (!this.key || !this.state.enabled || client.state.connection !== 'ready') return
+    try { this.assertClient(client) } catch { return }
+    const id = client.state.selected, entry = this.state.entries.find(row => row.id === id)
+    if (!entry) return
+    const observed = Math.max(0, ...client.state.messages.flatMap(message => message.rowId === undefined ? [] : [message.rowId]))
+    const latest = entry.latestReplyId || Number(entry.unreadKey?.replace(/^row-/, '')) || this.replyBaselines.get(id) || 0
+    // A project may still show an older history window than the Agent summary.
+    if (!observed || observed < latest || !entry.unread && observed <= (this.replyBaselines.get(id) || 0)) return
+    entry.unread = false; entry.unreadKey = undefined
+    this.replyBaselines.set(id, observed)
+    this.acknowledgements.set(id, (this.acknowledgements.get(id) || 0) + 1)
+    if (this.state.summaryCache && observed > (this.readWatermarks.get(id) || 0)) {
+      this.pendingReplies.delete(id)
+      entry.readThrough = Math.max(entry.readThrough || 0, observed)
+      this.readWatermarks.set(id, entry.readThrough)
+      void this.persistRead(id)
     }
   }
   close() { this.reading = ''; this.state.selected = ''; this.opening++ }

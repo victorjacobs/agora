@@ -7,6 +7,23 @@ import { deferred } from './helpers/deferred'
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
 const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, ask: 'Original first ask', rootKey: 'row-1', title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
 const snapshot = (entries: unknown[] = [summary()], extra = {}) => ({ scope, principal: 'alice', profile: 'work', entries, hasMore: false, summaryCache: true, summaryPending: false, ...extra })
+it('acknowledges Agent references read in a project only through the observed scoped conversation', () => {
+  const { channel, state } = fixture()
+  state.entries = [summary()]
+  state.enabled = true
+  const reader = new ChatClient(initialState())
+  Object.assign(reader.state, { selected: 'existing', connection: 'ready', endpoint: 'https://hermes.test', principal: 'alice', launchProfile: 'work', profile: 'work', messages: [{ key: 'row-9', rowId: 9, role: 'assistant', text: 'Older reply' }] })
+  channel.readConversation(reader)
+  expect(state.entries[0]!.unread).toBe(true)
+  reader.state.messages.push({ key: 'row-10', rowId: 10, role: 'assistant', text: 'Latest reply' })
+  reader.state.principal = 'bob'
+  channel.readConversation(reader)
+  expect(state.entries[0]!.unread).toBe(true)
+  reader.state.principal = 'alice'
+  channel.readConversation(reader)
+  expect(state.entries[0]!.unread).toBe(false)
+  reader.dispose()
+})
 it('excludes the live prepared root and recovery without guessing ordinary untitled chat ownership', async () => {
   const { channel, state } = fixture()
   await channel.enable()
@@ -420,6 +437,52 @@ function fixture(configure?: (client: ChatClient) => void) {
   channel.scope('https://hermes.test', 'alice', 'work')
   return { state, api, clients, channel }
 }
+it('notifies the exact mapped ask before next-root setup, using normal thread navigation', async () => {
+  const starting = deferred<void>()
+  let serial = 0
+  const { state, channel } = fixture(client => {
+    if (++serial === 2) vi.mocked(client.start).mockImplementation(() => starting.promise)
+  })
+  await channel.enable()
+  const root = state.root!
+  root.state.draft = 'Open this ask before any answer'
+  const open = vi.spyOn(channel, 'open')
+  const mapped = vi.fn((id: string) => { void channel.open(id) })
+  const launch = channel.launch(mapped)
+  await vi.waitFor(() => expect(mapped).toHaveBeenCalledExactlyOnceWith(root.state.selected))
+  expect(open).toHaveBeenCalledExactlyOnceWith(root.state.selected)
+  expect(state.selected).toBe(root.state.selected)
+  expect(state.threads.get(state.selected)).toBe(root)
+  expect(root.state.running).toBe(true)
+  expect(state.busy).toBe(true)
+  channel.close()
+  starting.resolve(); await launch
+  expect(state.selected).toBe('')
+  expect(mapped).toHaveBeenCalledOnce()
+})
+it.each(['open-close', 'close', 'scope', 'rejected', 'unknown', 'mapping-error'] as const)('does not auto-open after delayed submission is invalidated by %s or its recovery', async reason => {
+  const sending = deferred<void>()
+  const { state, channel, api } = fixture()
+  await channel.enable()
+  const root = state.root!
+  root.state.draft = 'Submit once'
+  vi.mocked(root.send).mockImplementation(async () => { await sending.promise; root.state.submission = reason === 'rejected' ? 'rejected' : reason === 'unknown' ? 'unknown' : 'accepted' })
+  const mapped = vi.fn()
+  const launch = channel.launch(mapped)
+  await vi.waitFor(() => expect(root.send).toHaveBeenCalledOnce())
+  if (reason === 'open-close') { state.entries.push({ id: 'other', order: 10, created: 1 }); await channel.open('other'); channel.close() }
+  if (reason === 'close') channel.close()
+  if (reason === 'scope') channel.scope('https://hermes.test', 'bob', 'work')
+  if (reason === 'mapping-error') vi.mocked(api.request).mockRejectedValueOnce(new Error('Mapping unavailable'))
+  sending.resolve(); await launch
+  expect(mapped).not.toHaveBeenCalled()
+  if (reason === 'mapping-error') {
+    await channel.recoverMapping()
+    expect(state.entries.some(entry => entry.id === root.state.selected)).toBe(true)
+    expect(mapped).not.toHaveBeenCalled()
+  }
+  expect(root.send).toHaveBeenCalledOnce()
+})
 it('keeps a fresh root mounted through delayed controller and model restoration without sharing the accepted thread', async () => {
   const starting = deferred<void>(), settings = deferred<void>()
   let serial = 0
