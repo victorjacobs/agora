@@ -42,7 +42,7 @@ try {
       if (path === '/api/agora/connection') json = { mode: 'local', endpoint }
       else if (path === '/api/status') json = { auth_required: true }
       else if (path === '/api/auth/me') json = { display_name: 'Fictional operator' }
-      else if (path === '/api/agora/push') json = { configured: false }
+
       else if (path === '/api/profiles/active') json = { current: 'work' }
       else if (path === '/api/sessions') json = { sessions: [...rows.values()].filter(row => row.id === 'recent' || row.pinned), total: 1, offset: Number(url.searchParams.get('offset')), limit: 20 }
       else if (/^\/api\/sessions\/[^/]+\/mutation-snapshot$/.test(path)) {

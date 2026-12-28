@@ -1,8 +1,8 @@
 # Integration and validation
 
-Background Web Push has its own [public-contract, storage and acceptance guide](push.md).
-Its explicitly approved durable metadata exception does not permit conversation
-storage, Hermes database access or an execution backend.
+See [notification retirement](notification-retirement.md) for the upgrade boundary.
+Agora-owned Agent metadata does not permit conversation storage, Hermes database
+access or an execution backend.
 
 ## Supported source baseline
 

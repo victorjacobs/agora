@@ -93,7 +93,7 @@ try {
         result = { user_id: 'fictional-operator', provider: 'fixture', org_id: null, display_name: 'Fictional operator' }
       }
       else if (path === '/api/profiles/active') result = { current: 'work' }
-      else if (path === '/api/agora/push') result = { configured: false }
+
       else if (path === '/api/cron/jobs' && request.method() === 'GET') result = []
       else if (path === '/api/agora/agent') {
         assert.equal(url.searchParams.get('profile'), 'work')
@@ -237,7 +237,7 @@ try {
     const canvas = await page.evaluate(() => ({ body: getComputedStyle(document.body).backgroundColor, page: getComputedStyle(document.documentElement).backgroundColor }))
     assert.equal(canvas.body, canvas.page, 'The viewport-fixed body must paint the opaque page color for WebKit edge sampling')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, 'No page overflow')
-    const userColors = await page.locator('.message.user > .message-author:visible, .agent-byline strong:visible').evaluateAll(authors => authors.map(author => getComputedStyle(author).color))
+    const userColors = await page.locator('.message.user > .message-author:visible').evaluateAll(authors => authors.map(author => getComputedStyle(author).color))
     for (const color of userColors) {
       const [red, green, blue] = color.match(/\d+/g).map(Number)
       assert.ok(red > green && blue > green, 'Post usernames are plum, distinct from rust assistant names')
@@ -479,8 +479,8 @@ try {
   await page.goto(`${origin}/`)
   await page.locator('#agent-root').waitFor({ state: 'visible' })
   assert.equal(await page.locator('.agent-ask').count(), 3, 'Fresh authenticated launch defaults to Agent')
-  await navigate(page, 'settings')
-  assert.equal(await page.getByRole('checkbox', { name: 'Agent view', exact: true }).count(), 0, 'Settings no longer exposes the Agent opt-in checkbox')
+  await navigate(page, 'account')
+  assert.equal(await page.getByRole('checkbox', { name: 'Agent view', exact: true }).count(), 0, 'Account no longer exposes the Agent opt-in checkbox')
   assert.equal(await page.getByRole('heading', { name: 'Experimental', exact: true }).count(), 0, 'Removed Experimental section stays absent')
   const legacy = await browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: `agora.agent-view:${scope}`, value: 'false' }, { name: `agora.last-chat:${JSON.stringify(['https://fixture.invalid/hermes', 'work', principal])}`, value: JSON.stringify({ id: 'classic', profile: 'work' }) }] }] } })
   await fixture(legacy)

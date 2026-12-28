@@ -57,7 +57,7 @@ try {
       return route.fulfill({ status: missing ? 404 : 200, contentType: 'text/html', headers: { 'content-disposition': 'attachment; filename="momentum.html"' }, body: missing ? '' : currentHtml })
     }
     if (url.pathname === '/api/agora/connection') json = { mode: 'local', endpoint: 'https://fixture.invalid' }
-    else if (url.pathname === '/api/agora/push') json = { configured: false }
+
     else if (url.pathname === '/api/status') json = { auth_required: false }
     else if (url.pathname === '/api/profiles/active') json = { current: 'work' }
     else if (url.pathname === '/api/sessions/preview') json = { id: 'preview', title: 'Fictional project momentum', profile: 'work', pinned: false }
@@ -98,9 +98,11 @@ try {
   assert.equal(await frame.locator('#summary').evaluate(el => getComputedStyle(el).animationName), 'none')
   await screenshot('preview-desktop-light')
   const originalFrame = await page.locator('.html-preview iframe').elementHandle()
+  const lightForeground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text').trim())
   await page.emulateMedia({ colorScheme: 'dark' })
-  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--text').trim() === '#e3e7f1')
-  await frame.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim() === '#e3e7f1')
+  await page.waitForFunction(light => getComputedStyle(document.documentElement).getPropertyValue('--text').trim() !== light, lightForeground)
+  const darkForeground = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text').trim())
+  await frame.waitForFunction(dark => getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim() === dark, darkForeground)
   assert.equal(downloads.length, 1)
   assert.ok(await originalFrame.evaluate(el => el.isConnected))
   await screenshot('preview-desktop-dark')
@@ -118,7 +120,7 @@ try {
   assert.equal(downloads.length, 2)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'light' })
-  await frame.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim() === '#252a38')
+  await frame.waitForFunction(light => getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim() === light, lightForeground)
   await page.locator('.html-preview').scrollIntoViewIfNeeded()
   assert.ok(await page.locator('.html-preview').evaluate(el => el.getBoundingClientRect().right <= innerWidth))
   await screenshot('preview-mobile-light')

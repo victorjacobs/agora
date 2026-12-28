@@ -243,7 +243,7 @@ scope, shared production ChatSurface/ChatClient architecture, multiple independe
 runtime sessions, reserved-versus-durable identity handling, stable verified
 principal ownership, separate durable application SQLite lifecycle/backups and
 synthetic-only acceptance boundaries. This explicit storage exception is additive
-to the auth-cache and push exceptions described below; no Hermes internals are
+to the auth-cache exception described below; no Hermes internals are
 read and no transcript database or independent identity provider is introduced.
 
 ## Mobile sidebar navigation
@@ -259,8 +259,8 @@ chevron, hover/focus affordances and an explicit selected state.
 At widths up to 760px, the existing `navigationSheet` native dialog and deferred
 Teleport now host one full-height sidebar on every workspace. Bottom tabs, More
 and body selectors are removed. The same reactive chat list/search/pins/activity
-and workspace catalogs remain in `App.vue`; Results, Cron and Settings
-retain their original controllers and notification lifetime. Chat creation, workspace
+and workspace catalogs remain in `App.vue`; Results and Cron
+retain their original controllers. Account retains lazy quota and sign out. Chat creation, workspace
 and catalog selections close idempotently before asynchronous work; Escape,
 backdrop, auth/profile/endpoint and breakpoint changes reuse the existing cleanup.
 Mobile top-level headers now use one hamburger and static title, with workspace
@@ -324,12 +324,11 @@ loss-preserving per-entry browser migration, profile/lineage identity, pin-backf
 pagination and browser-fixture acceptance limits. No Hermes or bridge API change
 is required.
 
-## Background Web Push
+## Retired notification system
 
-See [push.md](push.md) for the implemented, owner-approved scope, public passive
-replay contract, storage exception, lifecycle, operator provisioning and physical-
-device acceptance limits. The observer never attaches an interactive renderer or
-executes session/agent operations.
+Browser and background reply notifications, observers and their storage API are
+removed. See [retirement and upgrade](notification-retirement.md). Hermes protocol
+notifications and unread/read-watermark evidence remain active.
 
 ## Terminal sudo password prompts
 
@@ -399,10 +398,8 @@ Hermes OIDC are fixed. Hermes owns conversation persistence and execution; no
 Agora identity or conversation database, agent runner, or independent authentication
 backend. Storage exceptions are the disposable server-side SQLite login-session
 cache described in [integration.md](integration.md#login-session-cache), plus the
-owner-approved auth-bound subscription and minimal replay/dedupe/watch metadata
-for [Web Push](push.md). Notification content is never persisted. This explicit
-approval supersedes the original sole-exception wording for that narrow feature;
-Hermes storage access and an Agora conversation database remain forbidden.
+durable Agent-owned metadata described above. Hermes storage access and an Agora
+conversation database remain forbidden. The former push storage exception is retired.
 
 **Suggested:** Vue 3 + TypeScript + Vite, npm with a lockfile, static production
 assets, and a single server/profile. Choose remaining libraries during

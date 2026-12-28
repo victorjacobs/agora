@@ -70,6 +70,16 @@ try {
   const application = await manifest.json()
   assert.equal(new URL(application.start_url, origin + '/manifest.webmanifest').pathname, '/')
   assert.equal(application.display, 'standalone')
+  const retirement = await request('/sw.js')
+  assert.equal(retirement.status, 200)
+  assert.match(retirement.headers.get('content-type'), /javascript/)
+  const worker = await retirement.text()
+  assert.match(worker, /registration\.unregister/)
+  assert.doesNotMatch(worker, /showNotification|notificationclick/)
+  assert.equal((await request('/api/agora/push')).status, 404)
+  for (const path of ['node_modules/web-push', 'node_modules/http_ece', 'server/push.ts', 'server/push-observer.ts', 'scripts/push-vapid.mjs', 'src/hermes/gateway.ts']) {
+    assert.equal(existsSync(join(packagePath, 'share/agora', path)), false, `Retired artifact remains installed: ${path}`)
+  }
   const pageHtml = await (await request('/')).text()
   const asset = pageHtml.match(/src="([^"]+\.js)"/)?.[1]
   assert.ok(asset?.startsWith('/assets/'))

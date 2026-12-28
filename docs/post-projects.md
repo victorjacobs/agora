@@ -5,8 +5,8 @@ Agent remains home when its existing verified scope is available. The ivory/rust
 palette and warm dark palette use local DM Sans and DM Serif Display fonts; there
 are no external font requests. Desktop has an ask inbox and a thread, not a third
 navigation rail. A single compact heading selector on the left offers Agent,
-Projects, Results, Jobs and Settings; desktop has no hamburger, duplicate footer
-navigation or account actions. Account controls live in Settings. Mobile retains
+Projects, Results, Jobs and Account; desktop has no hamburger or duplicate footer
+navigation. Identity, deliberate sign out and lazy quota live only in Account. Mobile retains
 the navigation drawer. The right header has a title and one keyboard-accessible
 overflow menu, not a row of duplicate actions.
 

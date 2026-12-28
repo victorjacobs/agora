@@ -66,17 +66,7 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   browser = await chromium.launch({ executablePath, headless: true })
   const page = await browser.newPage({ viewport: { width: 1280, height: 960 }, deviceScaleFactor: 1, colorScheme: 'light', reducedMotion: 'reduce' })
-  await page.addInitScript(() => {
-    window.notificationCalls = []
-    window.notificationPermissionRequests = 0
-    class NotificationMock {
-      static permission = 'default'
-      static async requestPermission() { window.notificationPermissionRequests++; this.permission = 'granted'; return 'granted' }
-      constructor(title, options) { this.title = title; this.options = options; window.notificationCalls.push(this) }
-      close() { this.onclose?.() }
-    }
-    window.Notification = NotificationMock
-  })
+
   const errors = []
   const revisions = new Map()
   page.on('pageerror', error => errors.push(error.message))
@@ -84,7 +74,7 @@ try {
     const url = new URL(route.request().url())
     let result
     if (url.pathname === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://hermes.example.com' }
-    else if (url.pathname === '/api/agora/push') result = { configured: false }
+
     else if (url.pathname === '/api/cron/jobs') result = resultsFixture ? resultJobs : [cronJob]
     else if (resultsFixture && /^\/api\/cron\/jobs\/[^/]+\/runs$/.test(url.pathname)) result = { runs: resultRuns[url.pathname.split('/')[4]], limit: Number(url.searchParams.get('limit')) }
     else if (resultsFixture && /^\/api\/sessions\/cron-[^/]+\/messages$/.test(url.pathname)) {
@@ -203,16 +193,16 @@ try {
   await mkdir(output, { recursive: true })
   assert.equal(await page.locator('[aria-label="Memory"], [aria-label="Memory sections"], .memory-view, .memory-state-view').count(), 0)
   const chooseWorkspace = value => page.locator('.workspace-switcher:visible').selectOption(value)
-  await chooseWorkspace('settings')
+  await chooseWorkspace('account')
   await page.getByRole('button', { name: /Provider quota/ }).click()
   await page.getByText('76% left', { exact: true }).waitFor()
   await page.getByRole('combobox', { name: 'Quota provider' }).selectOption('anthropic')
   await page.getByText('60% left', { exact: true }).waitFor()
   await page.getByRole('combobox', { name: 'Quota provider' }).selectOption('openai-codex')
   await page.getByText('76% left', { exact: true }).waitFor()
-  await page.screenshot({ path: `${output}/settings-light.png` })
+  await page.screenshot({ path: `${output}/account-light.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
-  await page.screenshot({ path: `${output}/settings-dark.png` })
+  await page.screenshot({ path: `${output}/account-dark.png` })
   await chooseWorkspace('chat')
   await composer.waitFor()
   await page.emulateMedia({ colorScheme: 'light' })
@@ -524,25 +514,10 @@ try {
 
   await page.getByRole('button', { name: 'Close navigation', exact: true }).click()
   await page.setViewportSize({ width: 1280, height: 960 })
-  assert.equal(await page.evaluate(() => window.notificationPermissionRequests), 0, 'Permission must not be requested automatically.')
-  const notificationButton = page.getByRole('button', { name: 'Enable response notifications' })
-  await chooseWorkspace('settings')
-  assert.equal(await page.locator('.sidebar .notification-control, .sidebar .provider-quota').count(), 0, 'Notifications and quota belong in Settings, not the contextual column.')
-  await page.getByRole('button', { name: /Provider quota/ }).click({ trial: true })
-  await notificationButton.click()
-  await page.getByRole('button', { name: 'Disable response notifications' }).waitFor()
-  assert.equal(await page.evaluate(() => window.notificationPermissionRequests), 1)
-  await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false }))
-  assert.equal(await page.locator('.workspace-switcher').inputValue(), 'settings')
-  liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
-  await page.waitForFunction(() => window.notificationCalls.length === 1)
-  liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id: 'runtime-notes', seq: 900, payload: {} } }))
-  assert.equal(await page.evaluate(() => window.notificationCalls[0].title), 'Hermes response ready')
-  await page.evaluate(() => window.notificationCalls[0].onclick())
+  await page.getByRole('button', { name: 'Project notes', exact: true }).click()
   await page.getByRole('heading', { name: 'Project notes', exact: true }).waitFor()
   await readyChatActions(page)
-  assert.equal(new URL(page.url()).searchParams.get('session'), 'notes', 'Notification click must open its conversation.')
-  assert.equal(await page.evaluate(() => window.notificationCalls.length), 1, 'Duplicate completion must not create a second notification.')
+  assert.equal(new URL(page.url()).searchParams.get('session'), 'notes')
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 'runtime-notes', seq: 901, payload: { text: 'Checking the project.' } } }))
   await page.getByRole('button', { name: 'Steer', exact: true }).waitFor()
   await composer.fill('Check the logs first')
@@ -555,11 +530,7 @@ try {
   assert.ok(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), 'Stop must remain available after steering.')
   await page.getByText('Check the logs first', { exact: true }).waitFor()
   await page.screenshot({ path: `${output}/steer-dark.png` })
-  await chooseWorkspace('settings')
-  await page.getByRole('button', { name: 'Disable response notifications' }).click()
-  await page.getByRole('button', { name: 'Enable response notifications' }).waitFor()
-  await chooseWorkspace('chat')
-  await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true }))
+
 
   messages.push({ id: 7, role: 'user', content: 'Sent from another interface.' })
   liveSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.start', session_id: 'runtime-notes', seq: 902 } }))
@@ -584,7 +555,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' })
   resultsFixture = true
   assert.equal(await page.locator('.app-rail').count(), 0)
-  assert.deepEqual(await page.locator('.workspace-switcher option').evaluateAll(options => options.map(option => option.value)), ['chat', 'results', 'cron', 'settings'])
+  assert.deepEqual(await page.locator('.workspace-switcher option').evaluateAll(options => options.map(option => option.value)), ['chat', 'results', 'cron', 'account'])
   await chooseWorkspace('results')
   const resultsView = page.getByRole('region', { name: 'Results', exact: true })
   const resultNavigation = page.getByRole('navigation', { name: 'Result jobs', exact: true })

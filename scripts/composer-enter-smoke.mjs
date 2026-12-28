@@ -27,7 +27,7 @@ try {
       if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
       else if (path === '/api/status') result = { auth_required: false }
       else if (path === '/api/profiles/active') result = { current: 'work' }
-      else if (path === '/api/agora/push') result = { configured: false }
+
       else if (path === '/api/sessions/composer') result = { id: 'composer', title: 'Fictional composer chat', profile: 'work', pinned: false }
       else if (path === '/api/sessions') result = { sessions: [{ id: 'composer', title: 'Fictional composer chat', profile: 'work' }], total: 1 }
       else if (path === '/api/sessions/composer/messages') {

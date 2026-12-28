@@ -28,6 +28,8 @@ try {
     let result
     if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
     else if (path === '/api/status') result = { auth_required: false }
+    else if (path === '/api/profiles/active') result = { current: 'work' }
+    else if (/^\/api\/sessions\/[^/]+$/.test(path)) result = { id: path.split('/')[3], profile: 'work', pinned: false }
     else if (path === '/api/sessions') result = { sessions: [{ id: 'a', title: 'Build chat', profile: 'work' }, { id: 'b', title: 'Other chat', profile: 'work' }], total: 2 }
     else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) result = { session_id: path.split('/')[3], profile: 'work', messages: [{ id: 1, role: 'user', content: 'A fixture request.' }, { id: 2, role: 'assistant', content: 'Assistant already finished.' }], pagination: { returned: 2, offset: 0, limit: 50 } }
     else throw new Error(`Unexpected API: ${path}`)
@@ -71,7 +73,7 @@ try {
   await panel.locator('.process-output > summary').click()
   event('agent.terminal.output', 'runtime-work-a', { process_id: 'p-a', chunk: 'x'.repeat(6000) })
   await page.waitForFunction(() => document.querySelector('.process-output pre')?.textContent === 'x'.repeat(4000))
-  const output = resolve(process.env.AGORA_PROCESS_SCREENSHOT_DIR || `${process.env.TMPDIR}/agora-process-smoke`)
+  const output = resolve(process.env.AGORA_EVIDENCE_DIR || process.env.AGORA_PROCESS_SCREENSHOT_DIR || `${process.env.TMPDIR}/agora-process-smoke`)
   await mkdir(output, { recursive: true })
   await page.screenshot({ path: `${output}/desktop.png` })
   for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {

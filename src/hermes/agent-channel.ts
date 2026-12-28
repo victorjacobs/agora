@@ -103,7 +103,7 @@ export class AgentChannel {
   private previews: Array<{ id: string; generation: number; refresh: boolean; observation: ReadingObservation; resolve: () => void }> = []
   private drafts = new Map<string, { draft: string; images: ReturnType<typeof initialState>['images'] }>()
   onChange: () => void = () => {}
-  onReply: (session: SessionRow) => void = () => {}
+
   constructor(public state: AgentChannelState, private api = new HermesApi(), private make: () => AgentClient = () => {
     const state = reactive(initialState())
     return markRaw(new ChatClient(state, new HermesApi(), new Gateway(), { origin: window.location.origin, selected: () => '', select: () => {} }, { isolated: true, expectedScope: { endpoint: this.endpoint, principal: this.principal, profile: this.profile }, detailsActive: () => this.state.enabled && this.state.selected === state.selected }))
@@ -370,7 +370,7 @@ export class AgentChannel {
         if (this.previewing.has(entry.id)) this.invalidatedPreviews.set(entry.id, this.readingObservation(entry.id))
         else void this.preview(entry.id, true)
       }
-      this.onReply(session); this.onChange()
+      this.onChange()
     }
     try {
       await client.start(this.profile)
@@ -406,7 +406,7 @@ export class AgentChannel {
       await this.installRoot(root)
     } catch (error) { if (this.current(generation)) this.state.error = error instanceof Error ? error.message : 'Agent connection unavailable.' }
   }
-  hide() { this.state.enabled = false; this.close() }
+
   isMember(session: Pick<SessionRow, 'id' | 'profile'>) {
     if (!this.key || !this.state.enabled || (session.profile || this.profile) !== this.profile) return false
     if (this.localPrepared.has(session.id) || this.state.memberIds.has(session.id) || this.state.entries.some(entry => entry.id === session.id)) return true

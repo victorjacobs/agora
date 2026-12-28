@@ -84,8 +84,7 @@ async function fixture(publicOrigin?: string, options: { sessionDb?: string; ses
     }
     if (request.headers.authorization !== `Bearer ${token}`) return send({ detail: 'Unauthorized' }, 401)
     if (url.pathname.startsWith('/api/cron/jobs')) return send({ ok: true, method: request.method })
-    if (url.pathname === '/api/learning/node' && ['PUT', 'DELETE'].includes(request.method || '')) return send({ ok: true, value: await body() })
-    if (['/api/profiles/active', '/api/memory', '/api/learning/graph', '/api/learning/node'].includes(url.pathname)) return send({ inspected: true })
+    if (url.pathname === '/api/profiles/active') return send({ inspected: true })
     if (url.pathname === '/api/fs/read-data-url') return send({ dataUrl: 'data:image/png;base64,aGVsbG8=' })
     if (url.pathname === '/api/fs/download') {
       if (url.searchParams.get('path') !== '/workspace/report.pdf') return send({ detail: 'File not found' }, 404)
@@ -556,13 +555,13 @@ describe('local remote-Hermes connection', () => {
     expect(JSON.stringify([...response.headers])).not.toContain('refresh-1')
   })
 
-  it('reports push unconfigured only to authenticated same-origin clients', async () => {
+  it('rejects retired push routes without forwarding them', async () => {
     const test = await fixture()
-    expect((await test.request('/api/agora/push')).status).toBe(401)
+    expect((await test.request('/api/agora/push')).status).toBe(404)
     const { cookie } = await test.login()
     const response = await test.request('/api/agora/push', { headers: { Cookie: cookie } })
-    expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ configured: false })
+    expect(response.status).toBe(404)
+    expect(test.records.some(row => row.path === '/api/agora/push')).toBe(false)
     expect((await test.request('/api/agora/push', { method: 'POST', headers: { Cookie: cookie, Origin: 'https://evil.test' }, body: '{}' })).status).toBe(403)
   })
 
@@ -720,40 +719,19 @@ describe('local remote-Hermes connection', () => {
     expect(test.records).toHaveLength(before)
   })
 
-  it('forwards authenticated memory inspection and rejects unsupported writes', async () => {
+  it('forwards active profile discovery but rejects retired memory-workspace routes', async () => {
     const test = await fixture()
     const { cookie } = await test.login()
-    for (const path of ['/api/profiles/active', '/api/memory?profile=work', '/api/learning/graph?profile=work', '/api/learning/node?id=memory%3Amemory%3A0%3Aabc&profile=work']) {
-      const response = await fetch(`${test.origin}${path}`, { headers: { Cookie: cookie } })
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({ inspected: true })
-      expect(test.records.at(-1)?.authorization).toBe('Bearer access-1')
-    }
-    for (const method of ['POST', 'PATCH']) {
-      const before = test.records.length
-      const response = await fetch(`${test.origin}/api/learning/node`, { method, headers: { Cookie: cookie, Origin: test.origin } })
-      expect(response.ok).toBe(false)
-      expect(test.records).toHaveLength(before)
-    }
-  })
-
-  it('requires authentication and a local origin for memory writes and forwards exact bodies', async () => {
-    const test = await fixture()
-    for (const method of ['PUT', 'DELETE']) {
-      expect((await fetch(`${test.origin}/api/learning/node`, { method, headers: { Origin: test.origin } })).status).toBe(401)
-    }
-    const { cookie } = await test.login()
-    for (const method of ['PUT', 'DELETE']) {
-      const before = test.records.length
-      const value = { id: 'memory:memory:0:abc', profile: 'work', ...(method === 'PUT' ? { content: 'Updated note' } : {}) }
-      const body = JSON.stringify(value)
-      const foreign = await fetch(`${test.origin}/api/learning/node`, { method, headers: { Cookie: cookie, Origin: 'https://foreign.test', 'Content-Type': 'application/json' }, body })
-      expect(foreign.ok).toBe(false)
-      expect(test.records).toHaveLength(before)
-      const response = await fetch(`${test.origin}/api/learning/node`, { method, headers: { Cookie: cookie, Origin: test.origin, 'Content-Type': 'application/json' }, body })
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({ ok: true, value })
-      expect(test.records.at(-1)?.authorization).toBe('Bearer access-1')
+    const profile = await fetch(`${test.origin}/api/profiles/active`, { headers: { Cookie: cookie } })
+    expect(await profile.json()).toEqual({ inspected: true })
+    expect(test.records.at(-1)?.authorization).toBe('Bearer access-1')
+    for (const path of ['/api/memory?profile=work', '/api/learning/graph?profile=work', '/api/learning/node?id=memory%3Amemory%3A0%3Aabc&profile=work']) {
+      for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']) {
+        const before = test.records.length
+        const response = await fetch(`${test.origin}${path}`, { method, headers: { Cookie: cookie, Origin: test.origin } })
+        expect(response.status).toBe(404)
+        expect(test.records).toHaveLength(before)
+      }
     }
   })
 

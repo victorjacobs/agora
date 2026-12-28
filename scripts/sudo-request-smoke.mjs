@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readyChatActions } from './shell-actions.mjs'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
@@ -36,7 +37,7 @@ try {
     if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
     else if (path === '/api/status') result = { auth_required: false }
     else if (path === '/api/profiles/active') result = { current: 'work' }
-    else if (path === '/api/agora/push') result = { configured: false }
+
     else if (/^\/api\/sessions\/[^/]+$/.test(path)) result = { id: path.split('/')[3], profile: 'work', pinned: false }
     else if (path === '/api/sessions') result = { sessions: [{ id: 'a', title: 'Sudo fixture', profile: 'work' }, { id: 'b', title: 'Other fixture', profile: 'work' }], total: 2 }
     else if (/^\/api\/sessions\/[^/]+\/messages$/.test(path)) result = { session_id: path.split('/')[3], profile: 'work', messages: [{ id: 1, role: 'user', content: 'Fictional terminal task.' }, { id: 2, role: 'assistant', content: 'Fictional existing reply.' }], pagination: { returned: 2, offset: 0, limit: 50 } }
@@ -72,9 +73,7 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   await page.goto(`${origin}/?session=a`)
   await page.evaluate(() => document.fonts.ready)
-  const rename = page.getByRole('button', { name: 'Rename', exact: true })
-  await rename.waitFor()
-  await page.waitForFunction(button => !button.disabled, await rename.elementHandle())
+  await readyChatActions(page)
   const card = page.getByRole('region', { name: 'Sudo password request' })
 
   request('submit-1')
@@ -82,7 +81,7 @@ try {
   assert.equal(await card.locator('pre').textContent(), command)
   assert.equal(await card.locator('img').count(), 0)
   assert.equal(await card.getByRole('button', { name: 'Submit', exact: true }).isDisabled(), true)
-  const output = resolve(process.env.AGORA_SUDO_SCREENSHOT_DIR || `${process.env.TMPDIR}/agora-sudo-smoke`)
+  const output = resolve(process.env.AGORA_EVIDENCE_DIR || process.env.AGORA_SUDO_SCREENSHOT_DIR || `${process.env.TMPDIR}/agora-sudo-smoke`)
   await mkdir(output, { recursive: true })
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(viewport)

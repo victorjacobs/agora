@@ -14,24 +14,22 @@
   },
   "dependencies": {
     "@panzoom/panzoom": "4.6.2",
-    "dompurify": "3.4.16",
-    "markdown-it": "14.3.2",
+    "dompurify": "3.5.2",
+    "markdown-it": "14.4.1",
     "sirv": "3.0.2",
-    "vue": "3.5.18",
-    "web-push": "3.6.7",
-    "ws": "8.22.0"
+    "vue": "3.5.48",
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@types/markdown-it": "14.1.2",
     "@types/node": "24.10.1",
-    "@types/web-push": "3.6.4",
     "@types/ws": "8.18.1",
     "@vitejs/plugin-vue": "6.0.1",
-    "jsdom": "26.1.0",
+    "jsdom": "31.3.0",
     "playwright-core": "1.63.0",
     "typescript": "5.9.2",
-    "vite": "7.3.6",
-    "vitest": "4.1.11",
+    "vite": "7.3.8",
+    "vitest": "4.1.12",
     "vue-tsc": "3.1.0"
   }
 }

@@ -44,6 +44,27 @@ function mountApp(connection: 'ready' | 'connecting' = 'ready', endpoint = '') {
 }
 
 describe('chat interface', () => {
+  it('keeps failed deliberate Account sign out visible without invalidating the active chat', async () => {
+    window.history.replaceState(null, '', '/?view=chat')
+    const { host, client } = mountApp()
+    client.state.identity = 'Fictional operator'
+    client.state.draft = 'Retain the draft'
+    const forget = vi.spyOn(client, 'forgetLastChat')
+    const dispose = vi.spyOn(client, 'dispose')
+    const request = vi.fn().mockResolvedValue(new Response('{}', { status: 503 }))
+    vi.stubGlobal('fetch', request)
+    await nextTick()
+    chooseWorkspace(host, 'account'); await nextTick()
+    expect(host.querySelector('[aria-label="Settings"]')).toBeNull()
+    expect(host.querySelectorAll('.account-signout')).toHaveLength(1)
+    expect(request).not.toHaveBeenCalled()
+    host.querySelector<HTMLButtonElement>('.account-signout')!.click()
+    await vi.waitFor(() => expect(host.querySelector('.account-view [role="alert"]')?.textContent).toContain('Could not sign out'))
+    expect(request).toHaveBeenCalledExactlyOnceWith('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
+    expect(forget).not.toHaveBeenCalled()
+    expect(dispose).not.toHaveBeenCalled()
+    expect([client.state.connection, client.state.selected, client.state.runtime, client.state.draft]).toEqual(['ready', 'stored', 'runtime', 'Retain the draft'])
+  })
   it('uses one desktop workspace heading and one conversation action menu', async () => {
     window.history.replaceState(null, '', '/?view=chat')
     const { host } = mountApp()
@@ -83,7 +104,7 @@ describe('chat interface', () => {
     client.state.draft = 'Keep editing this draft'
     const open = vi.spyOn(client, 'open').mockResolvedValue()
     await nextTick()
-    chooseWorkspace(host, 'settings')
+    chooseWorkspace(host, 'account')
     await nextTick()
     const workspace = host.querySelector<HTMLSelectElement>('[aria-label="Workspace"]')!
     workspace.value = 'chat'; workspace.dispatchEvent(new Event('change'))
@@ -283,10 +304,10 @@ describe('chat interface', () => {
     expect(host.querySelector<HTMLElement>('.agent-workspace')?.style.display).toBe(defaultAgent ? '' : 'none')
     expect(vi.mocked(ChatClient.prototype.start).mock.calls[0]?.[1]).toEqual({ restoreLastChat: !defaultAgent })
     if (path.includes('thread=')) expect(open).toHaveBeenCalledWith('stored')
-    chooseWorkspace(host, 'settings')
+    chooseWorkspace(host, 'account')
     await nextTick()
     expect(host.querySelector('[aria-label="Agent view"]')).toBeNull()
-    expect(host.querySelector('.settings-content')?.textContent).not.toContain('Experimental')
+    expect(host.querySelector('.account-content')?.textContent).not.toContain('Experimental')
     expect(client.state.draft).toBe('Classic draft')
     expect(host.querySelector('.inbox-filters')?.textContent).toContain('For later')
   })
@@ -467,7 +488,7 @@ describe('chat interface', () => {
       showModal: { configurable: true, value() { this.open = true } },
       close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
     })
-    const { host, client } = mountApp()
+    const { host } = mountApp()
     const unmount = cleanup
     cleanup = () => { unmount(); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close') }
     await nextTick()
@@ -587,7 +608,7 @@ describe('chat interface', () => {
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
   })
-  it('opens full Settings through the shared drawer without eager quota or chat-state changes', async () => {
+  it('opens compact Account through the shared drawer without eager quota or chat-state changes', async () => {
     vi.stubGlobal('matchMedia', vi.fn(query => ({ matches: query === '(max-width: 760px)', addEventListener() {}, removeEventListener() {} })))
     Object.defineProperties(HTMLDialogElement.prototype, {
       showModal: { configurable: true, value() { this.open = true } },
@@ -602,20 +623,22 @@ describe('chat interface', () => {
     Object.assign(client.state, { draft: 'Retain this', identity: 'Fictional operator', modelProviders: [{ slug: 'test', name: 'Test', models: [] }], provider: 'test', images: [{ id: 'image', name: 'fictional.png', dataUrl: 'data:image/png;base64,aA==', mime: 'image/png' }] })
     await nextTick()
     expect(host.querySelector('.sidebar .notification-control, .sidebar .provider-quota, .sidebar-footer')).toBeNull()
-    expect(host.querySelector('.settings-view')).toBeNull()
+    expect(host.querySelector('.account-view')).toBeNull()
     host.querySelector<HTMLButtonElement>('.mobile-menu')!.click()
     await nextTick()
     const sheet = host.querySelector<HTMLDialogElement>('.navigation-sheet')!
     await vi.waitFor(() => expect(sheet.open).toBe(true))
-    sheet.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click()
+    expect(sheet.querySelector('.drawer-account, .account-identity')).toBeNull()
+    expect(sheet.textContent).not.toContain('Fictional operator')
+    expect(sheet.textContent).not.toContain('Sign out')
+    sheet.querySelector<HTMLButtonElement>('[aria-label="Account"]')!.click()
     await nextTick()
     expect(sheet.open).toBe(false)
-    expect(host.querySelector('.conversation-header h1')?.textContent).toBe('Settings')
-    expect(sheet.querySelector('[aria-label="Settings"]')?.getAttribute('aria-current')).toBe('page')
-    expect(host.querySelector('.settings-view')?.textContent).toContain('Fictional operator')
-    expect(host.querySelector('.settings-signout > svg')?.getAttribute('aria-hidden')).toBe('true')
-    expect(host.querySelector('.settings-signout')?.textContent).not.toContain('↪')
-    expect(host.querySelectorAll('.notification-control')).toHaveLength(1)
+    expect(host.querySelector('.conversation-header h1')?.textContent).toBe('Account')
+    expect(sheet.querySelector('[aria-label="Account"]')?.getAttribute('aria-current')).toBe('page')
+    expect(host.querySelector('.account-view')?.textContent).toContain('Fictional operator')
+    expect(host.querySelector('.account-signout > svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(host.querySelectorAll('.notification-control')).toHaveLength(0)
     expect(quota).not.toHaveBeenCalled()
     host.querySelector<HTMLButtonElement>('.quota-toggle')!.click()
     await vi.waitFor(() => expect(quota).toHaveBeenCalledExactlyOnceWith('test', 'work'))
@@ -794,7 +817,7 @@ describe('chat interface', () => {
     vi.spyOn(CronApi.prototype, 'history').mockImplementation(async id => ({ session_id: id, messages: [{ id: 1, role: 'assistant', content: 'Readable result' }], pagination: { offset: 0, returned: 1, limit: 50 } }))
     const { host, client } = mountApp()
     await nextTick()
-    expect([...host.querySelectorAll('.workspace-switcher option')].map(option => option.getAttribute('value'))).toEqual(['chat', 'results', 'cron', 'settings'])
+    expect([...host.querySelectorAll('.workspace-switcher option')].map(option => option.getAttribute('value'))).toEqual(['chat', 'results', 'cron', 'account'])
     expect(host.querySelector('.app-rail')).toBeNull()
     chooseWorkspace(host, 'results')
     await vi.waitFor(() => expect(host.textContent).toContain('Readable result'))
@@ -1419,7 +1442,7 @@ describe('chat interface', () => {
     const host = renderApp()
     await vi.waitFor(() => expect(host.querySelector('.session-title')?.textContent).toBe('Synthetic conversation'))
     expect(host.querySelector('.connection-status')).toBeNull()
-    chooseWorkspace(host, 'settings'); await nextTick()
+    chooseWorkspace(host, 'account'); await nextTick()
     expect(host.querySelector('.account-identity')?.textContent).toContain('Synthetic operator')
     expect(host.textContent).not.toContain('https://remote-hermes.test')
     expect(host.querySelector('.sign-in-page')).toBeNull()

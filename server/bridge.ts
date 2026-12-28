@@ -6,9 +6,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import WebSocket, { WebSocketServer } from 'ws'
 import { BridgeError, createAuthorization, endpointURL, NativeSession, upstreamURL } from './native-session.ts'
-import { DEFAULT_SESSION_IDLE_SECONDS, MAX_PUSH_WATCHES, SessionStore, sessionOwner, type StoredSession, type PushWatch } from './session-store.ts'
-import { validateSubscription, type PushConfig } from './push.ts'
-import { PushObserver } from './push-observer.ts'
+import { DEFAULT_SESSION_IDLE_SECONDS, SessionStore, sessionOwner, type StoredSession } from './session-store.ts'
 
 const CALLBACK_PATH = '/auth/native/callback'
 const LOGIN_TTL = 5 * 60_000
@@ -47,8 +45,6 @@ interface BrowserSession {
   native: NativeSession
   sockets: Set<WebSocket>
   lastUsed: number
-  routes: Map<string, PushWatch>
-  observer?: PushObserver
 }
 
 function cookie(request: IncomingMessage, name: string): string | undefined {
@@ -107,8 +103,7 @@ function allowedRoute(path: string, method: string) {
   if (/^\/api\/cron\/jobs\/[^/]+\/(pause|resume|trigger)$/.test(path)) return method === 'POST'
   if (method === 'GET' && ['/api/status', '/api/auth/providers', '/api/auth/me', '/api/agora/connection', '/api/media', '/api/media/proxy', '/api/fs/read-data-url', '/api/fs/download'].includes(path)) return true
   if (method === 'POST' && path === '/api/auth/ws-ticket') return true
-  if (['PUT', 'DELETE'].includes(method) && path === '/api/learning/node') return true
-  if (method === 'GET' && ['/api/sessions', '/api/sessions/search', '/api/profiles/active', '/api/memory', '/api/learning/graph', '/api/learning/node'].includes(path)) return true
+  if (method === 'GET' && ['/api/sessions', '/api/sessions/search', '/api/profiles/active'].includes(path)) return true
   if (method === 'GET' && /^\/api\/sessions\/[^/]+\/(messages|mutation-snapshot)$/.test(path)) return true
   return ['GET', 'PATCH', 'DELETE'].includes(method) && /^\/api\/sessions\/[^/]+$/.test(path)
 }
@@ -141,15 +136,14 @@ export class HermesBridge {
   private disposed = false
   private servers = new Set<Server>()
   private sessionIdleSeconds: number
-  private pushConfig?: PushConfig
 
-  constructor(endpoint: string, fetcher: typeof fetch = fetch, options: { publicOrigin?: string; sessionDb?: string; agentDb?: string; sessionIdleSeconds?: number; push?: PushConfig } = {}) {
+
+  constructor(endpoint: string, fetcher: typeof fetch = fetch, options: { publicOrigin?: string; sessionDb?: string; agentDb?: string; sessionIdleSeconds?: number } = {}) {
     this.endpoint = endpointURL(endpoint)
     this.publicOrigin = options.publicOrigin === undefined ? undefined : publicOriginURL(options.publicOrigin)
     this.sessionCookie = this.publicOrigin ? '__Host-agora_session' : 'agora_local_session'
     this.loginCookie = this.publicOrigin ? '__Host-agora_login' : 'agora_local_login'
     this.fetcher = fetcher
-    this.pushConfig = options.push
     this.agentDb = options.agentDb
     this.sessionIdleSeconds = options.sessionIdleSeconds ?? DEFAULT_SESSION_IDLE_SECONDS
     if (!Number.isSafeInteger(this.sessionIdleSeconds) || this.sessionIdleSeconds <= 0 || !Number.isSafeInteger(this.sessionIdleSeconds * 1000)) {
@@ -159,10 +153,6 @@ export class HermesBridge {
     this.store.prune(Date.now() - this.sessionIdleSeconds * 1000)
     this.cleanupTimer = setInterval(() => this.cleanup(), 60_000)
     this.cleanupTimer.unref()
-    if (this.pushConfig) for (const owner of this.store.pushOwners()) {
-      const stored = this.store.getOwner(owner)
-      if (stored) { const session = this.createSession(owner, stored); this.sessions.set(owner, session); this.startObserver(owner, session) }
-    }
   }
 
   attach(server: Server) {
@@ -197,7 +187,7 @@ export class HermesBridge {
         else this.removeSession(id)
       },
     })
-    const session: BrowserSession = { native, sockets: new Set<WebSocket>(), lastUsed: stored?.lastUsed ?? Date.now(), routes: new Map() }
+    const session: BrowserSession = { native, sockets: new Set<WebSocket>(), lastUsed: stored?.lastUsed ?? Date.now() }
     return session
   }
 
@@ -280,7 +270,6 @@ export class HermesBridge {
       return redirect(response, '/', [this.browserCookie(this.sessionCookie, '', 0), this.browserCookie(this.loginCookie, '', 0)])
     }
     if (url.pathname === '/api/agora/agent') return this.handleAgent(request, response, url, method)
-    if (url.pathname === '/api/agora/push') return this.handlePush(request, response, method)
     if (!allowedRoute(url.pathname, method)) throw new BridgeError(404, 'Unsupported Agora API route.')
     if (url.pathname === '/api/agora/connection') {
       return json(response, 200, { mode: this.publicOrigin ? 'hosted' : 'local', endpoint: this.endpoint.href.replace(/\/$/, '') })
@@ -478,10 +467,7 @@ export class HermesBridge {
     socket.once('close', () => upstream.terminate())
     // Attach the upstream reader before the upgrade completes so gateway.ready
     // cannot disappear between the remote handshake and the browser handshake.
-    const observed = new Map<string, { profile?: string }>()
-    const owner = sessionOwner(cookie(request, this.sessionCookie) || '')
     upstream.on('message', (data, binary) => {
-      if (!binary) this.observeRoutes(owner, session, data.toString(), observed, false)
       if (browser?.readyState === WebSocket.OPEN) browser.send(data, { binary })
     })
     upstream.once('open', () => {
@@ -490,7 +476,6 @@ export class HermesBridge {
         browser = connected
         session.sockets.add(connected)
         connected.on('message', (data, binary) => {
-          if (!binary) this.observeRoutes(owner, session, data.toString(), observed, true)
           if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary })
         })
         connected.on('error', error => { logSocketError('browser', error); upstream.terminate() })
@@ -508,77 +493,6 @@ export class HermesBridge {
     })
   }
 
-  private startObserver(owner: string, session: BrowserSession) {
-    if (!this.pushConfig || !this.store.subscriptions(owner).length || (session.observer && session.observer.status !== 'off')) return
-    session.observer = new PushObserver(owner, session.native, this.store, this.pushConfig,
-      () => !this.disposed && this.sessions.get(owner) === session && session.lastUsed > Date.now() - this.sessionIdleSeconds * 1000,
-      () => this.removeSession(owner))
-  }
-
-  private async handlePush(request: IncomingMessage, response: ServerResponse, method: string) {
-    if (!['GET', 'POST', 'DELETE'].includes(method)) throw new BridgeError(405, 'Unsupported push operation.')
-    const session = this.browserSession(request)
-    const id = cookie(request, this.sessionCookie)!
-    const owner = sessionOwner(id)
-    const identity = await session.native.request('/api/auth/me')
-    if (identity.status === 401) { this.removeSession(owner); throw new BridgeError(401, 'Sign in again.') }
-    if (!identity.ok) throw new BridgeError(503, 'Hermes authentication is unavailable.')
-    if (this.sessions.get(owner) !== session) throw new BridgeError(401, 'This login was cancelled.')
-    response.setHeader('Set-Cookie', this.browserCookie(this.sessionCookie, id, this.sessionIdleSeconds))
-    if (method === 'GET') return json(response, 200, {
-      configured: Boolean(this.pushConfig), publicKey: this.pushConfig?.publicKey,
-      devices: this.store.subscriptions(owner).map(subscription => sessionOwner(subscription.endpoint)),
-      observer: session.observer?.status || 'off', watched: this.store.watches(owner).length,
-    })
-    let value: { subscription?: unknown; endpoint?: unknown }
-    try { value = JSON.parse(await readBody(request, 8192) || '{}') } catch (error) {
-      if (error instanceof BridgeError) throw error
-      throw new BridgeError(400, 'Invalid push request.')
-    }
-    if (!value || typeof value !== 'object') throw new BridgeError(400, 'Invalid push request.')
-    if (method === 'DELETE') {
-      if (typeof value.endpoint !== 'string' || value.endpoint.length > 2048) throw new BridgeError(400, 'Invalid device endpoint.')
-      this.store.deleteSubscription(owner, value.endpoint)
-      if (!this.store.subscriptions(owner).length) { session.observer?.stop(); session.observer = undefined }
-      return json(response, 200, { enabled: false })
-    }
-    if (!this.pushConfig) throw new BridgeError(503, 'Web Push is not configured by the operator.')
-    const subscription = validateSubscription(value.subscription)
-    try { this.store.saveSubscription(owner, subscription) } catch { throw new BridgeError(409, 'Could not link this device. Disable its old subscription or sign in again; eight devices maximum.') }
-    for (const watch of session.routes.values()) {
-      if (!this.store.watches(owner).some(row => row.runtime === watch.runtime)) this.store.saveWatch(owner, watch)
-    }
-    this.startObserver(owner, session)
-    return json(response, 200, { enabled: true })
-  }
-
-  private observeRoutes(owner: string, session: BrowserSession, data: string, pending: Map<string, { profile?: string }>, outbound: boolean) {
-    if (!this.pushConfig || this.disposed || this.sessions.get(owner) !== session) return
-    try {
-      for (const line of data.split('\n').filter(line => line.trim())) {
-        const frame = JSON.parse(line)
-        if (frame.jsonrpc !== '2.0' || frame.id === undefined) continue
-        const id = String(frame.id)
-        if (outbound) {
-          if (['session.create', 'session.resume'].includes(frame.method) && pending.size < 128) pending.set(id, { profile: typeof frame.params?.profile === 'string' ? frame.params.profile : undefined })
-          continue
-        }
-        const request = pending.get(id)
-        pending.delete(id)
-        if (!request || frame.error || !frame.result) continue
-        const snapshot = frame.result
-        const runtime = snapshot.session_id
-        const stored = snapshot.stored_session_id || snapshot.session_key || snapshot.info?.stored_session_id
-        const profile = snapshot.info?.profile_name || request.profile
-        if (![runtime, stored, profile].every(value => typeof value === 'string' && value.length > 0 && value.length <= 256)) continue
-        const existing = this.store.watches(owner).find(row => row.runtime === runtime)
-        const watch: PushWatch = existing || { runtime, stored, profile, epoch: '', seq: 0, seen: [] }
-        if (!session.routes.has(runtime) && session.routes.size >= MAX_PUSH_WATCHES) session.routes.delete(session.routes.keys().next().value!)
-        session.routes.set(runtime, watch)
-        this.store.saveWatch(owner, watch)
-      }
-    } catch { /* Observing metadata must never disrupt the browser's transport. */ }
-  }
 
   private removeSession(id: string) {
     this.store.deleteOwner(id)
@@ -588,7 +502,6 @@ export class HermesBridge {
   }
 
   private closeSession(session: BrowserSession) {
-    session.observer?.stop()
     session.native.dispose()
     for (const socket of session.sockets) socket.terminate()
   }

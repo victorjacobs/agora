@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readyChatActions } from './shell-actions.mjs'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { chromium } from 'playwright-core'
@@ -20,7 +21,7 @@ try {
   let lookupStarted = false
   let lookupPath = ''
   page.on('pageerror', error => errors.push(error.message))
-  const rows = ['a', 'b'].map(id => ({ id, title: `Fictional chat ${id}`, profile: 'work' }))
+  const rows = ['a', 'b'].map(id => ({ id, title: `Fictional chat ${id}`, profile: 'work', pinned: false }))
   await page.route('**/auth/logout', async route => {
     signedOut = true
     await route.fulfill({ json: {} })
@@ -28,13 +29,14 @@ try {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     let result
+    if (path === '/api/agora/agent') return route.fulfill({ status: 503, json: { detail: 'Classic recovery fixture: Agent unavailable' } })
     if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid/hermes' }
     else if (path === '/api/status') result = { auth_required: true }
     else if (path === '/api/auth/me') {
       if (signedOut) return route.fulfill({ status: 401, json: { detail: 'Signed out' } })
       result = { user_id: 'fictional-operator', provider: 'fixture', display_name: 'Fictional operator' }
     } else if (path === '/api/profiles/active') result = { current: 'work' }
-    else if (path === '/api/agora/push') result = { configured: false }
+
     else if (path === '/api/sessions') result = { sessions: rows, total: rows.length }
     else if (/^\/api\/sessions\/[^/]+$/.test(path)) {
       if (releaseLookup) { lookupStarted = true; lookupPath = path; await new Promise(resolve => { releaseLookup = resolve }) }
@@ -70,12 +72,15 @@ try {
   })
   const root = `http://127.0.0.1:${server.httpServer.address().port}/`
   const selected = id => page.waitForURL(url => url.searchParams.get('session') === id)
-  const ready = () => page.waitForFunction(() => {
-    const button = document.querySelector('button[aria-label="New chat"]')
-    return button && !button.disabled
-  })
-  const bareReload = async () => { await page.evaluate(() => history.replaceState(null, '', '/')); await page.reload() }
-  await page.goto(root)
+  const ready = async () => {
+    await page.waitForFunction(() => {
+      const prompt = document.querySelector('#prompt')
+      return prompt && !prompt.disabled && !prompt.readOnly
+    })
+    if (new URL(page.url()).searchParams.has('session')) await readyChatActions(page)
+  }
+  const bareReload = async () => { await page.evaluate(() => history.replaceState(null, '', '/?view=chat')); await page.reload() }
+  await page.goto(`${root}?view=chat`)
   await ready()
   await page.getByRole('button', { name: 'Fictional chat a', exact: true }).click()
   await selected('a'); await ready()
@@ -114,13 +119,13 @@ try {
   missing = false
   await page.getByRole('button', { name: 'Fictional chat b', exact: true }).click()
   await selected('b'); await ready()
-  await page.getByRole('button', { name: 'New chat', exact: true }).click()
+  await page.getByRole('button', { name: 'New project', exact: true }).click()
   await selected('new'); await ready()
   await bareReload(); await ready()
   assert.equal(new URL(page.url()).searchParams.get('session'), null)
   await page.getByRole('button', { name: 'Fictional chat a', exact: true }).click()
   await selected('a'); await ready()
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('account')
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await page.getByRole('link', { name: 'Sign in with Hermes', exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('agora.last-chat:'))), [])

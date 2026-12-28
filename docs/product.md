@@ -71,14 +71,7 @@ desktop packaging is deferred.
   after a process restart. This cache is not an identity or transcript database.
   Signed-out users see a dedicated sign-in screen with
   one prominent sign-in action; connection errors remain visible there.
-- Opt-in per-device background Web Push for replies and attention requests in
-  conversations opened in Agora, up to five registered chats per login (oldest
-  registrations replaced, not most-recently-active or sent-message-only). Existing
-  login, no pairing. Titles and short
-  previews are approved; secure inputs/sudo use generic text. Durable subscription
-  and minimal replay/dedupe metadata are an explicitly approved storage exception,
-  never a transcript database. Desktop-only notifications remain a fallback.
-  See [push.md](push.md) for setup, privacy and best-effort limits.
+
 - Responsive layout, keyboard-accessible controls, visible focus, and sensible
   scrolling that does not drag a reader away from older messages.
   On mobile, one native full-height left drawer replaces all bottom tabs and
@@ -90,12 +83,13 @@ desktop packaging is deferred.
   edge swipe still opens the same drawer from threads. Agent comes first
   when available, followed by Projects, Results and Jobs. New project starts a native conversation;
   Projects navigation retains the current one. Search/history/pins and activity indicators
-  retain access to existing chats. Settings, the Hermes identity and sign out form
-  its footer. Workspace-specific result jobs (including All results) and
+  retain access to existing chats. Its footer contains only Account, not identity
+  or sign out. Workspace-specific result jobs (including All results) and
   scheduled jobs use the same drawer, not duplicate selectors in the main body.
   Selection, Escape and backdrop close it idempotently and restore focus.
-  Settings remains the workspace for per-device notifications and collapsed,
-  on-demand quota. Post desktop uses one left heading switcher, no hamburger or
+  Account contains identity, deliberate sign out and collapsed on-demand quota.
+  There is no Settings destination or browser/background reply notification system.
+  Post desktop uses one left heading switcher, no hamburger or
   duplicate footer navigation; Projects, Results and Jobs retain their
   workspace sidebars. Chat drafts, attachments and runtime/profile state remain owned by the
   existing controllers. The composer uses the available viewport and safe area,

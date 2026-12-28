@@ -48,7 +48,7 @@ try {
     if (url.pathname === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid' }
     else if (url.pathname === '/api/status') result = { auth_required: false }
     else if (url.pathname === '/api/profiles/active') result = { current: 'work' }
-    else if (url.pathname === '/api/agora/push') result = { configured: false }
+
     else if (url.pathname === '/api/sessions') result = { sessions: [{ id: 'a', title: 'Delegation chat', profile: 'work' }, { id: 'b', title: 'Other chat', profile: 'work' }], total: 2 }
     else if (/^\/api\/sessions\/[ab]$/.test(url.pathname) && route.request().method() === 'GET') {
       const id = url.pathname.split('/')[3]

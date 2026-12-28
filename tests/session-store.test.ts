@@ -37,6 +37,28 @@ describe('session storage configuration', () => {
 })
 
 describe('SQLite session cache', () => {
+  it('creates only auth storage and opens legacy caches without deleting other scopes or active logins', () => {
+    const path = databasePath()
+    const first = store(path, 'first')
+    first.save('login', tokens, 1000)
+    const second = store(path, 'second')
+    second.save('login', tokens, 1000)
+    const inspection = new DatabaseSync(path)
+    cleanup.push(() => inspection.close())
+    expect(inspection.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name)).toEqual(['sessions'])
+    inspection.exec(`CREATE TABLE push_subscriptions (
+      scope TEXT NOT NULL, owner TEXT NOT NULL, endpoint_hash TEXT NOT NULL, subscription TEXT NOT NULL,
+      PRIMARY KEY (scope, endpoint_hash), FOREIGN KEY (scope, owner) REFERENCES sessions(scope, id_hash) ON DELETE CASCADE
+    ) STRICT;
+    INSERT INTO push_subscriptions SELECT scope, id_hash, scope, '{}' FROM sessions;`)
+    const reopened = store(path, 'first')
+    expect(reopened.get('login')?.tokens).toEqual(tokens)
+    expect(inspection.prepare('SELECT scope FROM push_subscriptions ORDER BY scope').all().map(row => row.scope)).toEqual(['first', 'second'])
+    reopened.delete('login')
+    expect(reopened.get('login')).toBeUndefined()
+    expect(second.get('login')?.tokens).toEqual(tokens)
+    expect(inspection.prepare('SELECT scope FROM push_subscriptions').all().map(row => row.scope)).toEqual(['second'])
+  })
   it('creates private storage and hashes browser session identifiers', () => {
     const path = databasePath()
     const value = store(path, 'endpoint-and-origin')

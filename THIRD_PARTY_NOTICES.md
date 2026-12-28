@@ -8,13 +8,6 @@ as `dm-sans-OFL.txt` and `dm-serif-display-OFL.txt`. No external font service is
 Sources: https://github.com/googlefonts/dm-fonts and
 https://github.com/google/fonts/tree/main/ofl/dmserifdisplay
 
-# Web Push
-
-The server uses unmodified `web-push` 3.6.7 (Mozilla Public License 2.0)
-for Web Push encryption and VAPID request construction. Its source and license
-are included in the installed npm dependency.
-
-Source: https://github.com/web-push-libs/web-push
 
 # Hermes gateway contracts
 

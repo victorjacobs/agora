@@ -101,14 +101,7 @@ sign-in. Agora provides the chat interface.
   a compression race can queue it for a later turn. Images and approval prompts
   must be handled separately. Rejected steers stay in the draft; uncertain sends
   are never automatically retried. Requires Hermes `session.steer` support.
-- Opt-in Web Push for completed replies and attention requests, even with Agora
-  closed. Uses the existing login and a device permission gesture; iPhone/iPad
-  requires the installed Home Screen app. Titles and short previews may appear on
-  the lock screen; sudo/credential requests always stay generic. Only chats opened
-  in Agora are watched, up to five per login; new registrations replace the oldest.
-  The operator must provision stable VAPID keys; see
-  [Web Push setup, privacy and delivery limits](docs/push.md). Desktop-only reply
-  notifications remain the open-and-connected fallback, without duplicate push.
+
 - **Agent**: the default channel of independent asks,
   each backed by a real Hermes chat. Desktop side threads and mobile full-screen
   threads use the existing rich chat controls. It enables automatically whenever
@@ -137,7 +130,8 @@ sign-in. Agora provides the chat interface.
   drawer by button; the existing edge swipe still opens that same drawer.
   Agent comes first when available, followed by Projects, Results and Jobs.
   New project starts a native conversation; existing projects remain in search/history/pins
-  with their activity indicators. Settings, account and sign out sit in the footer.
+  with their activity indicators. A compact Account destination sits in the footer;
+  identity, on-demand quota and deliberate sign out appear only inside Account.
   Results jobs and scheduled jobs are selected in the same
   sidebar, with no bottom tabs or More sheet. An **experimental** exact-left-edge
   swipe also opens it (on iOS, only in the installed PWA); physical iPhone testing
@@ -145,8 +139,9 @@ sign-in. Agora provides the chat interface.
   Desktop uses a single left heading switcher, search and new, without an extra rail,
   hamburger or duplicate footer navigation. The Agent inbox stays left with the
   same width even without selection or asks; its right pane quietly says Select
-  a thread. Projects, Results and Jobs retain their workspace sidebars. Settings retains account controls, per-device notifications and on-demand
-  quota. The composer fits the keyboard viewport without reserving tab space.
+  a thread. Projects, Results and Jobs retain their workspace sidebars. Account
+  retains identity, sign out and on-demand quota; there is no Settings destination.
+  The composer fits the keyboard viewport without reserving tab space.
 
 Post acceptance captures are generated from the real Vue app using fictional
 HTTP/WebSocket fixtures; see [the evidence command](docs/post-projects.md#verification).
@@ -206,7 +201,6 @@ Hermes's grants remain valid. Desktop packaging is not implemented yet.
 | `HERMES_ENDPOINT` | Remote dashboard URL for the Node bridge. HTTPS is required except for loopback test servers. URL path prefixes are supported. |
 | `VITE_HERMES_PROFILE` | Optional Hermes profile. Omit it to use the server's launch profile. Vite reads this when starting development or building the UI. |
 | `AGORA_PUBLIC_ORIGIN` | Optional canonical HTTPS origin, e.g. `https://agora.example.com`. Enables hosted bridge login; requires the Hermes callback allowlist change. Omit for laptop mode. |
-| `AGORA_PUSH_VAPID_FILE` | Runtime path to private stable VAPID JSON (`publicKey`, `privateKey`, `subject`). Unset disables background Web Push. See [setup](docs/push.md). |
 | `AGORA_PORT` | Port for `agora-start`; defaults to `5173`. |
 | `AGORA_APP_DB` | Durable Agent references and prepared-session IDs, model/provider preference, cached first user messages, thread titles/timestamps/counts and read watermarks—not full transcripts or replies. Defaults to `$XDG_STATE_HOME/agora/application.sqlite`, or `~/.local/state/agora/application.sqlite`. Protect its message text and back it up separately; do not treat it as an auth cache. |
 | `AGORA_SESSION_DB` | SQLite login-session cache path for the Node bridge (including Vite development). Defaults to `$XDG_STATE_HOME/agora/sessions.sqlite`, or `~/.local/state/agora/sessions.sqlite` if unset. Set `:memory:` to disable disk persistence. |
@@ -500,7 +494,7 @@ Generated images load through Hermes's authenticated media routes. Remote-image
 previews depend on Hermes's CDN allowlist. Background-task visibility depends on
 the gateway's supported events and session-scoped roster.
 
-Provider quota is available in Settings. Choose a provider to see its
+Provider quota is available in Account. Choose a provider to see its
 remaining limits, reset times, or credit balance. Agora queries Hermes’s read-only
 `hermes usage --provider … --json` command through the gateway; credentials stay
 on Hermes. Providers without a quota endpoint, or older Hermes versions without
@@ -523,6 +517,7 @@ editor. Hermes memory and its approval policy remain unchanged.
 ## Further documentation
 
 - [Product scope](docs/product.md)
+- [Notification retirement and upgrade](docs/notification-retirement.md)
 - [Integration, authentication, and deployment](docs/integration.md)
 - [Implementation handoff and upstream research](docs/implementation-handoff.md)
 - [Contributor/agent instructions](AGENTS.md)

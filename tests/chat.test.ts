@@ -1354,7 +1354,7 @@ describe('chat recovery and session ownership', () => {
       { id: 53, role: 'user', content: 'Unrelated latest question' },
       { id: 54, role: 'assistant', content: 'Latest reply' },
     ] }
-    vi.mocked(api.history).mockImplementation(async (id, profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 50, limit: 50 }, messages: [
+    vi.mocked(api.history).mockImplementation(async (id, _profile, offset) => offset ? { ...history(id), pagination: { returned: 4, offset: 50, limit: 50 }, messages: [
       { id: 1, role: 'user', content: 'Old question' },
       { id: 2, role: 'system', content: '[ASYNC DELEGATION COMPLETE — batch-a]\n--- RESULT ---\nSaved A results', display_kind: 'async_delegation_complete', display_metadata: { delegation_id: 'batch-a', completed_count: 1 } },
       { id: 3, role: 'assistant', content: 'Reply between batches' },

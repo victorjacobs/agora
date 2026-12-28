@@ -225,7 +225,7 @@ it('batches cache-mode completion refreshes and follows pending summaries with b
     const rows = [summary(), summary({ id: 'second', order: 2 })]
     vi.mocked(api.request).mockResolvedValue(snapshot(rows))
     await channel.refresh()
-    vi.mocked(api.request).mockClear().mockImplementation(async (_path, options) => snapshot(rows, { summaryPending: true }))
+    vi.mocked(api.request).mockClear().mockImplementation(async () => snapshot(rows, { summaryPending: true }))
     await Promise.all([channel.preview('existing', true), channel.preview('second', true), channel.preview('existing', true)])
     const posts = vi.mocked(api.request).mock.calls.filter(([, options]) => options?.method === 'POST')
     expect(posts).toHaveLength(1)
@@ -945,15 +945,15 @@ it('clears unread baselines on scope reset and fences late callbacks and preview
   const pending = deferred<unknown>()
   vi.mocked(api.request).mockReturnValueOnce(pending.promise)
   const preview = channel.preview(entry.id, true)
-  const onReply = vi.fn()
-  channel.onReply = onReply
+  const onChange = vi.fn()
+  channel.onChange = onChange
   channel.scope('https://hermes.test', 'bob', 'work')
   channel.scope('https://hermes.test', 'alice', 'work')
   state.entries = [{ id: entry.id, order: 1, created: 1, ask: 'New scope' }]
   owner.onReply({ id: entry.id, profile: 'work' })
   pending.resolve({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Old scope' }], pagination: { returned: 1, offset: 0, limit: 8 } })
   await preview
-  expect(onReply).not.toHaveBeenCalled()
+  expect(onChange).not.toHaveBeenCalled()
   expect(state.entries[0]!.unread).toBeFalsy()
   vi.mocked(api.request).mockResolvedValue({ session_id: entry.id, profile: 'work', messages: [{ id: 2, role: 'assistant', content: 'Existing baseline' }], pagination: { returned: 1, offset: 0, limit: 8 } })
   await channel.preview(entry.id, true)
@@ -1049,7 +1049,7 @@ it('filters old Agent members outside the feed window with bounded reference-onl
   expect(channel.isMember({ id: 'ordinary', profile: 'work' })).toBe(false)
   expect(state.entries.map(entry => entry.id)).toEqual(['newest'])
   expect(clients).toHaveLength(1)
-  channel.hide()
+  channel.dispose()
   expect(channel.isMember({ id: 'older', profile: 'work' })).toBe(false)
 })
 
@@ -1159,13 +1159,13 @@ it('coalesces overlapping enable requests into one root controller', async () =>
   await Promise.all([channel.enable(), channel.enable()])
   expect(clients).toHaveLength(1)
 })
-it('does not reopen a thread when an older membership lookup settles after hiding Agent', async () => {
+it('does not reopen a thread when an older membership lookup settles after disposal', async () => {
   const { state, channel, api, clients } = fixture()
   await channel.enable()
   const pending = deferred<unknown>()
   vi.mocked(api.request).mockImplementation(async () => pending.promise)
   const opening = channel.open('older')
-  channel.hide()
+  channel.dispose()
   pending.resolve({ scope, principal: 'alice', profile: 'work', entries: [{ id: 'older', order: 2, created: 1 }], hasMore: false })
   await opening
   expect(state.selected).toBe('')
@@ -1222,7 +1222,7 @@ it('launches independent owning chats without touching another reply draft and m
   expect(clients[0]!.state.draft).toBe('reply draft')
   expect(clients[1]!.send).toHaveBeenCalledOnce()
   expect(clients[0]!.state.runtime).not.toBe(clients[1]!.state.runtime)
-  channel.hide()
+  channel.close()
   expect(clients[0]!.dispose).not.toHaveBeenCalled()
 })
 it('never resends an ambiguous prompt or claims a missing mapping succeeded', async () => {

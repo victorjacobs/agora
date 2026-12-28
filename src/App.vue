@@ -9,9 +9,7 @@ import ActionMenu from './ActionMenu.vue'
 import { LocalWorkspaces, workspaceMetadata } from './local-workspaces'
 
 import { AgentChannel, agentChannelState } from './hermes/agent-channel'
-import NotificationToggle from './NotificationToggle.vue'
-import { notificationState, ReplyNotifications } from './reply-notifications'
-import { PushNotifications } from './push-notifications'
+import { retireLegacyWorker } from './retire-legacy-worker'
 import ConversationPin from './ConversationPin.vue'
 import ConversationIndicators from './ConversationIndicators.vue'
 import { conversationKey, usePinnedConversations } from './pinned-conversations'
@@ -27,15 +25,7 @@ import { createDrawerGesture, edgeOpeningAllowed, edgeStartCancellationRequired 
 
 const state = reactive(initialState())
 const chat = new ChatClient(state)
-const notificationSettings = reactive(notificationState())
-const notifications = new ReplyNotifications(notificationSettings, () => state.endpoint || window.location.origin, session => {
-  if (state.connection === 'ready') selectSession(session)
-})
-const pushNotifications = new PushNotifications(notificationSettings)
-function toggleNotifications() {
-  if (notificationSettings.pushEnabled || (!notificationSettings.enabled && notificationSettings.pushConfigured && notificationSettings.pushSupported)) void pushNotifications.toggle()
-  else void notifications.toggle()
-}
+const signOutError = ref('')
 async function signOut() {
   closeSidebar()
   try {
@@ -43,16 +33,10 @@ async function signOut() {
     if (!response.ok && response.type !== 'opaqueredirect' && response.status !== 303) throw new Error()
     chat.forgetLastChat()
     state.connection = 'closed'
-    agentChannel.dispose(); chat.dispose(); notifications.clear()
-    await pushNotifications.clearDevice()
+    agentChannel.dispose(); chat.dispose()
     window.location.assign('/')
-  } catch { notificationSettings.error = 'Could not sign out. Check your connection and try again.' }
+  } catch { signOutError.value = 'Could not sign out. Check your connection and try again.' }
 }
-watch(() => state.connection, value => {
-  if (value === 'ready') void pushNotifications.refresh()
-  if (value === 'expired') { notifications.clear(); void pushNotifications.clearDevice() }
-})
-chat.onReply = session => notifications.show(session)
 const sidebarOpen = ref(false)
 function workspaceURL() {
   const url = new URL(window.location.href)
@@ -64,7 +48,7 @@ function workspaceURL() {
 }
 function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
 // `chat` remains the native deep-link/recovery route, not a second destination.
-const view = ref<'agent' | 'chat' | 'results' | 'cron' | 'settings'>(isAgentURL(workspaceURL()) ? 'agent' : 'chat')
+const view = ref<'agent' | 'chat' | 'results' | 'cron' | 'account'>(isAgentURL(workspaceURL()) ? 'agent' : 'chat')
 const workspace = reactive(workspaceMetadata())
 const localWorkspaces = new LocalWorkspaces(workspace)
 const metadataScope = computed(() => JSON.stringify(state.connection === 'expired' || state.connection === 'closed' ? ['', '', ''] : [state.endpoint, state.principal, state.launchProfile]))
@@ -91,7 +75,7 @@ const documentVisible = ref(document.visibilityState === 'visible')
 function trackDocumentVisibility() { documentVisible.value = document.visibilityState === 'visible' }
 
 agentChannel.onChange = () => { void chat.refreshSessions() }
-agentChannel.onReply = session => { if (view.value !== 'agent' || agent.selected !== session.id) notifications.show(session) }
+
 watch(() => {
   if (view.value !== 'chat' || !state.selected) return ''
   const owners = new Set([...agent.threads.values(), agent.root, agent.recovery])
@@ -306,7 +290,7 @@ async function mutate() {
   dialog.value?.close()
 }
 
-watch(() => [state.endpoint, state.identity], () => notifications.clear())
+
 watch(() => [state.endpoint, state.identity, state.profile], closeSidebar)
 watch(showSignIn, value => {
   if (value) closeSidebar()
@@ -320,6 +304,7 @@ watch(showSignIn, value => {
 let releaseViewport = () => {}
 let modalObserver: MutationObserver | undefined
 onMounted(() => {
+  void retireLegacyWorker()
   modalObserver = new MutationObserver(() => {
     otherModalOpen.value = Boolean(document.querySelector('dialog[open]:not(.navigation-sheet)'))
   })
@@ -361,7 +346,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', trackDocumentVisibility)
   mobileMedia.addEventListener?.('change', changeMobile)
 })
-onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDocumentVisibility); window.removeEventListener('storage', reloadWorkspaceMetadata); modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); window.removeEventListener('keydown', globalKey); agentChannel.dispose(); window.removeEventListener('popstate', restoreAgentURL); pushNotifications.dispose(); notifications.dispose(); chat.dispose() })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDocumentVisibility); window.removeEventListener('storage', reloadWorkspaceMetadata); modalObserver?.disconnect(); drawer.dispose(); if (navigationSheet.value?.open) navigationSheet.value.close(); mobileMedia.removeEventListener?.('change', changeMobile); releaseViewport(); window.removeEventListener('keydown', globalKey); agentChannel.dispose(); window.removeEventListener('popstate', restoreAgentURL); chat.dispose() })
 </script>
 
 <template>
@@ -428,8 +413,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
       </nav>
       </div>
       <footer v-if="mobile" class="drawer-footer">
-        <button class="drawer-settings" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" aria-label="Settings" @click="selectView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
-        <div class="drawer-account"><span>{{ state.identity || 'Hermes connection' }}</span><button v-if="state.identity" class="text-button" @click="signOut">Sign out</button></div>
+        <button class="drawer-account-link" :class="{ active: view === 'account' }" :aria-current="view === 'account' ? 'page' : undefined" aria-label="Account" @click="selectView('account')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3Z"/></svg><span>Account</span></button>
       </footer>
     </aside>
     </Teleport>
@@ -441,7 +425,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
         <button v-if="mobile && view === 'agent' && agent.selected" ref="menuButton" class="mobile-menu" aria-label="Back to Agent" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
         <div v-if="view === 'chat' || view === 'agent' && agent.selected" class="conversation-heading"><h1>{{ view === 'agent' ? 'Thread' : state.title === 'New chat' ? 'New project' : state.title }}</h1><ThreadModel v-if="mobile && view === 'agent' && agent.selected" :model="selectedThreadState?.model" :provider="selectedThreadState?.provider" /></div>
         <h1 v-if="mobile && view === 'agent' && !agent.selected">Agent</h1>
-        <h1 v-if="!['chat', 'agent'].includes(view)">{{ view === 'cron' ? 'Jobs' : view === 'results' ? 'Results' : 'Settings' }}</h1>
+        <h1 v-if="!['chat', 'agent'].includes(view)">{{ view === 'cron' ? 'Jobs' : view === 'results' ? 'Results' : 'Account' }}</h1>
         <ActionMenu v-if="mobile && view === 'agent' && agent.selected" :key="agent.selected" label="Thread actions" :items="[
           { label: localWorkspaces.saved({ id: agent.selected, profile: state.launchProfile || '' }) ? 'Remove from For later' : 'Save for later', disabled: !workspace.available, action: () => localWorkspaces.bookmark({ id: agent.selected, profile: state.launchProfile || '' }) },
 
@@ -457,15 +441,14 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
       <div v-if="state.error" class="banner warning" role="alert"><span>{{ state.error }}</span><button v-if="state.connection === 'failed'" @click="chat.connect()">Retry connection</button><button v-else class="text-button" aria-label="Dismiss error" @click="state.error = ''">×</button></div>
       <div v-if="state.uncertain" class="banner warning" role="alert"><div>The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.</div><button :disabled="state.connection !== 'ready'" @click="chat.acknowledgeUncertain()">I’ve checked; keep editing</button></div>
 
-      <section v-if="view === 'settings'" class="settings-view" aria-label="App settings">
-        <div class="settings-content">
-          <h2>This device</h2>
-          <div class="settings-card"><NotificationToggle :state="notificationSettings" @toggle="toggleNotifications" /></div>
+      <section v-if="view === 'account'" class="account-view" aria-label="Account">
+        <div class="account-content">
           <h2>Usage</h2>
-          <div class="settings-card"><ProviderQuota :providers="state.modelProviders" :current-provider="state.provider" :profile="state.profile" :connected="state.connection === 'ready'" :load="(provider, profile) => chat.providerQuota(provider, profile)" /></div>
+          <div class="account-card"><ProviderQuota :providers="state.modelProviders" :current-provider="state.provider" :profile="state.profile" :connected="state.connection === 'ready'" :load="(provider, profile) => chat.providerQuota(provider, profile)" /></div>
           <h2>Account</h2>
-          <div class="settings-card account-identity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3Z"/></svg><div><strong>{{ state.identity || 'Hermes connection' }}</strong><p>{{ state.identity ? 'Signed in through Hermes' : state.connection === 'ready' ? 'Connected to Hermes' : 'Reconnecting to Hermes' }}</p></div></div>
-          <button v-if="state.identity" class="settings-card settings-signout" @click="signOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v16h5M14 8l4 4-4 4M8 12h10" /></svg> Sign out<span class="more-chevron" aria-hidden="true">›</span></button>
+          <div class="account-card account-identity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3Z"/></svg><div><strong>{{ state.identity || 'Hermes connection' }}</strong><p>{{ state.identity ? 'Signed in through Hermes' : state.connection === 'ready' ? 'Connected to Hermes' : 'Reconnecting to Hermes' }}</p></div></div>
+          <button v-if="state.identity" class="account-card account-signout" @click="signOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v16h5M14 8l4 4-4 4M8 12h10" /></svg> Sign out</button>
+          <p v-if="signOutError" role="alert">{{ signOutError }}</p>
         </div>
       </section>
       <CronView ref="cronView" v-show="view === 'cron'" :active="view === 'cron'" :connected="state.connection === 'ready'" :profile="state.profile" :requested-job="requestedCronJob" @jobs="cronJobs = $event" />
