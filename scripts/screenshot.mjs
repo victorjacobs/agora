@@ -354,7 +354,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' })
 
   const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ5sAAAAASUVORK5CYII=', 'base64')
-  const uploadInput = page.getByLabel('Choose images')
+  const uploadInput = page.getByLabel('Choose files')
   await uploadInput.setInputFiles({ name: 'screenshot.png', mimeType: 'image/png', buffer: imageBytes })
   await page.locator('.attachment-preview img').waitFor()
   assert.equal(imageUploads.length, 0, 'Selecting an image must not upload before Send.')

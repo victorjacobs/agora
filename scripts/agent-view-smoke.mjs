@@ -10,7 +10,7 @@ import { chromium } from 'playwright-core'
 const executablePath = process.env.AGORA_BROWSER_PATH
 if (!executablePath) throw new Error('Set AGORA_BROWSER_PATH to an installed Chromium.')
 const output = resolve(process.env.AGORA_EVIDENCE_DIR || `${process.env.TMPDIR}/agora-agent-evidence`)
-const server = await createServer({ configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+const server = await createServer({ configFile: false, plugins: [vue(), { name: 'fixture-downloads', configureServer(server) { server.middlewares.use(fixtureDownload) } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 const principal = JSON.stringify(['fixture', 'fictional-operator', ''])
 const scope = JSON.stringify(['https://fixture.invalid/hermes', principal, 'work'])
 const errors = [], calls = [], captures = []
@@ -64,6 +64,18 @@ const preparedIds = new Set()
 const owners = new Map()
 const syntheticSubagents = new Map()
 const pending = new Map()
+const uploadedFiles = new Map()
+let rejectedPdfOnce = false
+function fixtureDownload(request, response, next) {
+  const url = new URL(request.url, 'http://fixture.invalid')
+  if (url.pathname !== '/api/fs/download') return next()
+  const bytes = uploadedFiles.get(url.searchParams.get('path'))
+  assert.equal(url.searchParams.get('profile'), 'work')
+  assert.ok(bytes, 'Download must identify a fixture upload')
+  response.setHeader('Content-Type', 'application/pdf')
+  response.setHeader('Content-Disposition', 'attachment; filename="fixture.pdf"')
+  response.end(bytes)
+}
 const event = (id, type, payload = {}) => {
   if (['subagent.start', 'subagent.progress', 'subagent.complete'].includes(type)) {
     const roster = syntheticSubagents.get(id) || []
@@ -87,6 +99,7 @@ try {
       const request = route.request(), url = new URL(request.url()), path = url.pathname
       let result
       if (path === '/api/agora/connection') result = { mode: 'local', endpoint: 'https://fixture.invalid/hermes' }
+
       else if (path === '/api/status') result = { auth_required: true }
       else if (path === '/api/auth/me') {
         if (rootHandoffGate?.armed && !rootHandoffGate.authEntered) { rootHandoffGate.authEntered = true; await rootHandoffGate.auth }
@@ -190,6 +203,20 @@ try {
           if (!rows.has(id)) rows.set(id, { title: modelPreferenceEnabled ? '' : 'New chat', messages: [], running: false })
           owners.set(id, ws)
           result = { session_id: `runtime-${id}`, stored_session_id: id, info: { profile_name: 'work', title: rows.get(id).title, running: rows.get(id).running, lazy: !rows.get(id).messages.length, model: sessionModels.get(id) || 'gpt-6.1', provider: 'fixture' }, message_count: rows.get(id).messages.length, running: rows.get(id).running, ...(rows.get(id).running ? { inflight: { user: rows.get(id).messages.findLast(message => message.role === 'user')?.content || '', assistant: '' } } : {}), open_requests: [...pending.values()].filter(request => request.params.session_id === `runtime-${id}`) }
+        } else if (call.method === 'file.attach') {
+          assert.deepEqual(Object.keys(call.params).sort(), ['data_url', 'name', 'profile', 'session_id'])
+          assert.equal(call.params.profile, 'work')
+          assert.ok(rows.has(call.params.session_id.replace('runtime-', '')))
+          const bytes = Buffer.from(call.params.data_url.split(',')[1], 'base64')
+          assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+          if (call.params.name === 'retry.pdf' && !rejectedPdfOnce) {
+            rejectedPdfOnce = true
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: call.id, error: { code: 5028, message: 'Fictional PDF upload rejected' } }))
+            return
+          }
+          const path = `/attachments/${call.params.name}`
+          uploadedFiles.set(path, bytes)
+          result = { attached: true, name: call.params.name, path, ref_path: path, ref_text: `@file:\`${path}\``, uploaded: true }
         } else if (call.method === 'prompt.submit') {
           const id = call.params.session_id.replace('runtime-', ''), row = rows.get(id)
           assert.equal(call.params.profile, 'work'); assert.ok(row)
@@ -460,11 +487,14 @@ try {
     console.log(`Auto-thread passed: ${resolve(output, 'auto-thread.json')}`)
   }
   async function navigate(page, destination) { await page.locator('.workspace-switcher:visible').first().selectOption(destination) }
-  if (!process.env.AGORA_AUTO_THREAD_ONLY && !process.env.AGORA_ROOT_HANDOFF_ONLY) {
+  if (!process.env.AGORA_AUTO_THREAD_ONLY && !process.env.AGORA_ROOT_HANDOFF_ONLY && !process.env.AGORA_PDF_UPLOADS_ONLY) {
     const { checkAgentSearch } = await import('./agent-search-evidence.mjs')
     await checkAgentSearch({ browser, fixture, origin, output, errors, calls, rows, references })
   }
-  if (process.env.AGORA_AUTO_THREAD_ONLY === '1') {
+  if (process.env.AGORA_PDF_UPLOADS_ONLY === '1') {
+    const { checkPdfUploads } = await import('./pdf-upload-evidence.mjs')
+    await checkPdfUploads({ browser, fixture, origin, output, errors, calls, rows, finish })
+  } else if (process.env.AGORA_AUTO_THREAD_ONLY === '1') {
     await checkAutoThread()
   } else if (process.env.AGORA_POST_ONLY === '1') {
     const { checkAgentDays } = await import('./agent-days-evidence.mjs')

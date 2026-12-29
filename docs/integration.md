@@ -725,11 +725,29 @@ Sources: [reasoning callbacks](https://github.com/NousResearch/hermes-agent/blob
 [readable reasoning details](https://github.com/NousResearch/hermes-agent/blob/main/agent/reasoning_summaries.py),
 and [history fields](https://github.com/NousResearch/hermes-agent/blob/main/hermes_state_messages.py).
 
-### Images attached to prompts
+### Images and PDFs attached to prompts
 
-The composer accepts PNG, JPEG, WebP, and GIF files through a picker, clipboard
-paste, or drop. Limits are 8 images and 10 MB each. Local data-URL previews and
-image drafts stay in tab memory, scoped by stored session and profile.
+The composer accepts PNG, JPEG, WebP, GIF and PDF files through a picker, clipboard
+paste, or drop. The combined limit is eight files, each at most 10 MiB. Local
+data URLs and attachment drafts stay in tab memory, scoped by stored session and profile.
+PDF input requires a PDF MIME type or a `.pdf` name with an empty/generic MIME
+type, plus the `%PDF-` header. This is format screening, not full PDF validation.
+
+PDFs use `file.attach {session_id, profile, name, data_url}` before `prompt.submit`.
+The acknowledgement must identify an attached absolute file path. The submitted
+text includes a quoted `@file:` reference to that confirmed path; neither PDF bytes
+nor data URLs enter transcript text or Agora's first-ask cache. Standalone file
+references render through the existing authenticated/profile-scoped download cards,
+including after history reload. Agent summaries retain the caption or filename,
+not the full attachment path. Ambiguous Agent recovery compares the exact submitted
+reference and image count before mapping, never just the caption or PDF count.
+
+This uses the original-file route, not `pdf.attach` page rasterization, so no
+Poppler dependency is required by Agora. Hermes owns staged originals; removing
+a local attachment or a later failed send does not delete already staged files.
+There is no native `file.detach` cleanup call. Attachment uploads, prompts and
+uncertain outcomes are never automatically retried. Older servers without
+`file.attach` report their RPC error and retain the draft and files.
 
 Send uploads each image with `image.attach_bytes`, using
 `{session_id, profile, filename, content_base64}`, checks `attached: true` and

@@ -1,5 +1,6 @@
 import { markRaw, reactive } from 'vue'
 import { ChatClient, initialState } from './chat'
+import { isPdfAttachment } from './attachments'
 import { HermesApi } from './api'
 import { Gateway } from './gateway'
 import { slashCommand } from './commands'
@@ -85,7 +86,7 @@ export class AgentChannel {
   private opening = 0
   private enabling?: Promise<void>
   private failedRoot?: AgentClient
-  private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images'] }
+  private recoveryDraft?: { draft: string; images: ReturnType<typeof initialState>['images']; prompt?: string }
   private reading = ''
   private acknowledgements = new Map<string, number>()
   private pendingReplies = new Map<string, number>()
@@ -535,6 +536,7 @@ export class AgentChannel {
     const generation = this.generation, opening = this.opening, draft = root.state.draft, images = root.state.images
     this.state.busy = true; this.state.error = ''
     let started = false, mapped = false
+    let submittedPrompt: string | undefined
     try {
       this.assertClient(root)
       const verified = await this.api.request<{ scope: string; principal: string; profile: string }>(this.path())
@@ -553,13 +555,14 @@ export class AgentChannel {
       if (!this.current(generation)) return
       this.assertClient(root)
       await root.send()
+      submittedPrompt = root.state.messages.findLast(message => message.role === 'user' && message.key.startsWith('submitted-'))?.text
       if (!this.current(generation)) return
       await this.prepare(root)
       if (!this.current(generation)) return
       if (root.state.submission !== 'accepted') throw new Error(root.state.submission === 'unknown' ? 'Prompt outcome is unknown. Open the chat and check before sending again.' : root.state.error || 'Hermes did not accept the ask. Open the chat to recover.')
       this.replyBaselines.set(root.state.selected, 0)
       this.state.threads.set(root.state.selected, root)
-      await this.map(root, generation, draft)
+      await this.map(root, generation, draft.trim() || images.filter(isPdfAttachment).map(file => file.name).join(', '))
       if (!this.current(generation)) return
       mapped = true
       if (opening === this.opening) onMapped?.(root.state.selected)
@@ -573,7 +576,7 @@ export class AgentChannel {
       if (started && !mapped) {
         this.state.recovery = root
         this.state.recoveryKind = root.state.submission === 'accepted' ? 'mapping' : root.state.submission === 'unknown' ? 'unknown' : 'unsent'
-        this.recoveryDraft = { draft, images: [...images] }
+        this.recoveryDraft = { draft, images: [...images], prompt: submittedPrompt }
         if (this.state.recoveryKind === 'unsent') { root.state.draft = draft; root.state.images = [...images] }
       }
       this.state.error = error instanceof Error ? error.message : 'The ask needs recovery. It was not retried.'
@@ -608,10 +611,12 @@ export class AgentChannel {
         const page = await this.api.request<HistoryPage>(`/api/sessions/${encodeURIComponent(client.state.selected)}/messages?profile=${encodeURIComponent(this.profile)}&order=oldest&limit=1&offset=0&inline_images=false&include_compacted=true`)
         if (!this.current(generation)) return
         const first = Array.isArray(page.messages) ? historyMessages(page)[0] : undefined
-        if (!this.recoveryDraft || page.profile !== this.profile || page.session_id !== client.state.selected || first?.role !== 'user' || first.text !== this.recoveryDraft.draft.trim() || (first.images?.length || 0) !== this.recoveryDraft.images.length) throw new Error('Hermes has not confirmed this ask in stored history. The draft is retained; check the classic chat. No reference was written.')
+        const saved = this.recoveryDraft
+        const expected = saved?.images.some(isPdfAttachment) ? saved.prompt : saved?.draft.trim()
+        if (!saved || expected === undefined || page.profile !== this.profile || page.session_id !== client.state.selected || first?.role !== 'user' || first.text !== expected || (first.images?.length || 0) !== saved.images.filter(image => !isPdfAttachment(image)).length) throw new Error('Hermes has not confirmed this ask in stored history. The draft is retained; check the classic chat. No reference was written.')
       }
       // Recovery never creates a chat or resubmits a prompt.
-      await this.map(client, generation, this.recoveryDraft?.draft)
+      await this.map(client, generation, this.recoveryDraft && (this.recoveryDraft.draft.trim() || this.recoveryDraft.images.filter(isPdfAttachment).map(file => file.name).join(', ')))
       if (!this.current(generation)) return
       this.state.threads.set(client.state.selected, client)
       if (this.state.recoveryKind === 'unknown') { client.state.draft = ''; client.state.images = []; client.acknowledgeUncertain() }

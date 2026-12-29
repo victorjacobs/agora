@@ -1,16 +1,26 @@
 import { imageSource } from './media'
 export interface ImageAttachment { id: string; name: string; dataUrl: string }
 export const imageAccept = 'image/png,image/jpeg,image/webp,image/gif'
+export const attachmentAccept = `${imageAccept},application/pdf,.pdf`
+export function isPdfAttachment(attachment: ImageAttachment): boolean {
+  return /^data:application\/pdf;base64,/i.test(attachment.dataUrl)
+}
 export async function readAttachment(file: File): Promise<ImageAttachment> {
-  if (!imageAccept.split(',').includes(file.type)) throw new Error('Choose a PNG, JPEG, WebP, or GIF image.')
-  if (!file.size || file.size > 10 * 1024 * 1024) throw new Error('Images must be between 1 byte and 10 MB.')
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+  const pdf = file.type === 'application/pdf' || (/\.pdf$/i.test(file.name) && ['', 'application/octet-stream'].includes(file.type))
+  if (!imageAccept.split(',').includes(file.type) && !pdf) throw new Error('Choose a PNG, JPEG, WebP, GIF, or PDF file.')
+  if (!file.size || file.size > 10 * 1024 * 1024) throw new Error('Files must be between 1 byte and 10 MB.')
+  let dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
-    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read image.'))
-    reader.onerror = () => reject(new Error('Could not read image.'))
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read file.'))
+    reader.onerror = () => reject(new Error('Could not read file.'))
     reader.readAsDataURL(file)
   })
-  return { id: crypto.randomUUID(), name: file.name || 'Pasted image', dataUrl }
+  if (pdf) {
+    const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1)
+    if (!atob(encoded.slice(0, 8)).startsWith('%PDF-')) throw new Error('Choose a valid PDF file (missing %PDF- header).')
+    dataUrl = `data:application/pdf;base64,${encoded}`
+  }
+  return { id: crypto.randomUUID(), name: file.name || (pdf ? 'Pasted PDF' : 'Pasted image'), dataUrl }
 }
 
 export function extractImageReferences(text: string): { text: string; images: string[] } {

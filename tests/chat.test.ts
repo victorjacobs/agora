@@ -587,6 +587,93 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
+  it('uploads a PDF through file.attach before submitting its reference without treating it as an image', async () => {
+    const { state, gateway, chat } = setup('a')
+    await chat.start('work')
+    const ordinary = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation((method, params, timeout) => method === 'file.attach'
+      ? Promise.resolve({ attached: true, path: '/attachments/review notes.pdf', ref_text: '@file:`relative/review notes.pdf`' }) : ordinary(method, params, timeout))
+    const dataUrl = 'data:application/pdf;base64,JVBERi0xLjc='
+    state.images = [{ id: 'pdf', name: 'review notes.pdf', dataUrl }]
+    state.draft = 'Review this'
+    await chat.send()
+    expect(gateway.request).toHaveBeenCalledWith('file.attach', { session_id: 'runtime-a', profile: 'work', name: 'review notes.pdf', data_url: dataUrl }, 60_000)
+    expect(gateway.request).toHaveBeenCalledWith('prompt.submit', { session_id: 'runtime-a', profile: 'work', text: 'Review this\n@file:`/attachments/review notes.pdf`' })
+    expect(vi.mocked(gateway.request).mock.calls.some(([method]) => method === 'image.attach_bytes')).toBe(false)
+    expect(state.messages.at(-1)).toMatchObject({ text: 'Review this\n@file:`/attachments/review notes.pdf`' })
+    expect(state.messages.at(-1)?.images).toBeUndefined()
+    expect(state.images).toEqual([])
+    chat.dispose()
+  })
+
+  it.each(['unsupported', 'disconnected', 'malformed'] as const)('retains the PDF and draft without submitting or automatically retrying after %s upload', async mode => {
+    const { state, gateway, chat } = setup('a')
+    await chat.start('work')
+    const ordinary = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation((method, params, timeout) => {
+      if (method === 'file.attach') {
+        if (mode === 'unsupported') return Promise.reject(new RpcError(-32601, 'Unknown method: file.attach'))
+        if (mode === 'disconnected') return Promise.reject(new ConnectionLost())
+        return Promise.resolve({ attached: true, path: 'javascript:unsafe.pdf' })
+      }
+      return ordinary(method, params, timeout)
+    })
+    state.draft = 'Keep this draft'
+    state.images = [{ id: 'pdf', name: 'notes.pdf', dataUrl: 'data:application/pdf;base64,JVBERi0xLjc=' }]
+    await chat.send()
+    expect(state.draft).toBe('Keep this draft')
+    expect(state.images).toHaveLength(1)
+    expect(state.error).toBeTruthy()
+    expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'file.attach')).toHaveLength(1)
+    expect(vi.mocked(gateway.request).mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+    expect(state.uncertain).toBe(false)
+    expect(state.submission).toBe('rejected')
+    if (mode === 'disconnected') expect(state.error).toContain('message was not sent')
+    chat.dispose()
+  })
+
+  it('keeps an ambiguous submitted PDF prompt quarantined without resending', async () => {
+    const { state, gateway, chat } = setup('a')
+    await chat.start('work')
+    const ordinary = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation((method, params, timeout) => {
+      if (method === 'file.attach') return Promise.resolve({ attached: true, path: '/attachments/notes.pdf' })
+      if (method === 'prompt.submit') return Promise.reject(new ConnectionLost())
+      return ordinary(method, params, timeout)
+    })
+    state.images = [{ id: 'pdf', name: 'notes.pdf', dataUrl: 'data:application/pdf;base64,JVBERi0xLjc=' }]
+    await chat.send()
+    expect(state.submission).toBe('unknown')
+    expect(state.uncertain).toBe(true)
+    expect(state.images).toHaveLength(1)
+    await chat.send()
+    expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(1)
+    chat.dispose()
+  })
+
+  it('does not submit a delayed PDF to a replacement chat or clear either chat draft', async () => {
+    const { state, gateway, chat } = setup('a')
+    await chat.start('work')
+    const upload = deferred<unknown>()
+    const ordinary = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation((method, params, timeout) => method === 'file.attach' ? upload.promise : ordinary(method, params, timeout))
+    state.images = [{ id: 'pdf', name: 'notes.pdf', dataUrl: 'data:application/pdf;base64,JVBERi0xLjc=' }]
+    state.draft = 'Old draft'
+    const sending = chat.send()
+    await chat.open('b', 'work')
+    state.draft = 'New draft'
+    upload.resolve({ attached: true, path: '/attachments/notes.pdf' })
+    await sending
+    expect(state.draft).toBe('New draft')
+    expect(state.images).toEqual([])
+    expect(vi.mocked(gateway.request).mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+    expect(vi.mocked(gateway.request).mock.calls.some(([method]) => method === 'image.detach')).toBe(false)
+    await chat.open('a', 'work')
+    expect(state.draft).toBe('Old draft')
+    expect(state.images).toHaveLength(1)
+    chat.dispose()
+  })
+
   it('cleans up partially uploaded images after a known failure without sending the prompt', async () => {
     const { state, gateway, chat } = setup('a')
     await chat.start('work')

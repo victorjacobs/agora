@@ -5,6 +5,19 @@ import { fileReference, imageSource } from './hermes/media'
 const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true })
 const previewMarkdown = new MarkdownIt({ html: false })
 
+markdown.inline.ruler.before('text', 'uploaded-file', (state, silent) => {
+  if (silent || state.level || state.pos > 0 && state.src[state.pos - 1] !== '\n') return false
+  const end = state.src.indexOf('\n', state.pos)
+  const line = state.src.slice(state.pos, end === -1 ? state.posMax : end)
+  const match = /^@file:(?:`([^`\n]+)`|"([^"\n]+)"|'([^'\n]+)'|(\S+))$/.exec(line)
+  const path = match && (match[1] || match[2] || match[3] || match[4])
+  if (!path || !/^(?:\/(?!\/)|~\/)/.test(path) || !fileReference(path)) return false
+  const token = state.push('hermes_file', 'span', 0)
+  token.attrSet('src', path)
+  state.pos += line.length
+  return true
+})
+
 export function previewPath(path: string): boolean {
   return /^(?:\/(?!\/)|~\/).+\.html?$/i.test(path)
     && !/[\u0000-\u001f\u007f-\u009f<>"'\\%?#]/.test(path)

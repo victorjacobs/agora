@@ -57,6 +57,18 @@ function imageCaption(text: string): string {
   }
   return start === end ? text : lines.slice(0, start).join('\n').trimEnd()
 }
+function fileCaption(text: string): string {
+  const lines = text.trimEnd().split('\n')
+  const names: string[] = []
+  while (lines.length) {
+    const match = /^@file:(?:`([^`\n]+)`|"([^"\n]+)"|'([^'\n]+)'|(\S+))$/.exec(lines.at(-1)!)
+    const path = match && (match[1] || match[2] || match[3] || match[4])
+    if (!path || !/^(?:\/(?!\/)|~\/)/.test(path) || !imageSource(path)) break
+    names.unshift(path.split('/').at(-1)!)
+    lines.pop()
+  }
+  return names.length ? lines.join('\n').trimEnd() || names.join(', ') : text
+}
 function withoutImagePayloads(text: string): string | undefined {
   text = text.replace(/!\[[^\]]*\]\(<?data:image\/[^)]*\)/gi, 'Image')
   const references = /data:image\/[^\s)>]+/gi
@@ -104,7 +116,7 @@ export function originalAgentAsk(value: unknown, id: string, profile: string): {
     if (raw !== text && !text.trim() && !image) continue
     if (!text.trim() && !image) return {}
     // Images are display labels only: never copy payloads into the durable cache.
-    const display = withoutImagePayloads(imageCaption(text))
+    const display = withoutImagePayloads(fileCaption(imageCaption(text)))
     if (display === undefined) return {}
     const marker = row.id ?? row.row_id
     return { ask: boundedAgentAsk(display.trim() ? display : 'Image'), ...(Number.isSafeInteger(marker) && marker! >= 0 ? { rootKey: `row-${marker}` } : {}) }

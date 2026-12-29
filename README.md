@@ -28,9 +28,12 @@ sign-in. Agora provides the chat interface.
   a missing-file retry state. They run in opaque sandboxed frames, not the chat
   page; external dependencies, navigation, and chat/approval actions are blocked.
   See [HTML preview syntax, isolation and limits](docs/inline-previews.md).
-- Attach images with the paperclip, paste from your clipboard, or drop files onto
-  the composer. Review/remove previews before sending; image-only messages work.
-  Supports PNG, JPEG, WebP, and GIF, up to 8 images of 10 MB each.
+- Attach images or PDFs with the paperclip, paste from your clipboard, or drop files onto
+  the composer. Review/remove previews before sending; attachment-only messages work.
+  Supports PNG, JPEG, WebP, GIF and PDF: up to 8 files combined, each at most 10 MiB.
+  PDFs upload as original files through Hermes's `file.attach` API and appear as
+  filename/download cards, not page images or an embedded viewer. Failed sends retain
+  the draft and attachments; uncertain outcomes require checking before resending.
   Click any chat image to enlarge it and download it from the viewer; close with Escape, the close button, or
   a click outside the image viewer.
 - Inline memory approval cards with the proposed change and explicit save/reject controls.

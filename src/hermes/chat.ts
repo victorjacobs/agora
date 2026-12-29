@@ -1,4 +1,5 @@
-import type { ImageAttachment } from './attachments'
+import { isPdfAttachment, type ImageAttachment } from './attachments'
+import { fileReference } from './media'
 import { LastChat } from './last-chat'
 import { reconcileProcesses, processOutputLimit, type ChatProcess } from './processes'
 import { appendReasoning, excludeReplyFromReasoning, finishReasoning, restoreReasoning } from './reasoning'
@@ -1193,7 +1194,7 @@ export class ChatClient {
     if (!this.canSend()) return
     const text = this.state.draft.trim()
     if (slashCommand(text)) {
-      if (this.state.images.length) { this.state.error = 'Send images with a message rather than a slash command.'; return }
+      if (this.state.images.length) { this.state.error = 'Send attachments with a message rather than a slash command.'; return }
       await this.sendCommand(text); return
     }
     await this.submitPrompt(text)
@@ -1208,10 +1209,26 @@ export class ChatClient {
     this.state.error = ''
     const images = [...this.state.images]
     const paths: string[] = []
+    const files: string[] = []
     let submitted = false
+    let attachingImage = false
     this.state.submission = 'none'
     try {
       for (const image of images) {
+        if (isPdfAttachment(image)) {
+          const result = await this.gateway.request<{ attached?: boolean; path?: string }>('file.attach', {
+            session_id: runtime, profile, name: image.name, data_url: image.dataUrl,
+          }, 60_000)
+          const path = result?.path
+          const quote = typeof path === 'string' && ['`', '"', "'"].find(value => !path.includes(value))
+          if (result?.attached !== true || typeof path !== 'string' || !path.startsWith('/') || !fileReference(path) || !quote) {
+            throw new Error('Hermes did not confirm the PDF upload. The message was not sent; your draft is retained.')
+          }
+          files.push(`@file:${quote}${path}${quote}`)
+          if (generation !== this.selectionGeneration) throw new Error('Chat changed before the attachments were sent.')
+          continue
+        }
+        attachingImage = true
         const result = await this.gateway.request<{ attached?: boolean; path?: string }>('image.attach_bytes', {
           session_id: runtime, profile, filename: image.name, content_base64: image.dataUrl.slice(image.dataUrl.indexOf(',') + 1),
         }, 60_000)
@@ -1224,9 +1241,10 @@ export class ChatClient {
       }
       if (generation !== this.selectionGeneration) throw new Error('Chat changed before the message was sent.')
       this.state.running = true
-      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: display, timestamp: Date.now() / 1000, ...(images.length ? { images: images.map(image => image.dataUrl) } : {}) })
+      const previews = images.filter(image => !isPdfAttachment(image)).map(image => image.dataUrl)
+      this.state.messages.push({ key: `submitted-${crypto.randomUUID()}`, role: 'user', text: [display, ...files].filter(Boolean).join('\n'), timestamp: Date.now() / 1000, ...(previews.length ? { images: previews } : {}) })
       submitted = true
-      const result = await this.gateway.request<{ status?: string }>('prompt.submit', { session_id: runtime, profile, text })
+      const result = await this.gateway.request<{ status?: string }>('prompt.submit', { session_id: runtime, profile, text: [text, ...files].filter(Boolean).join('\n') })
       if (this.options.isolated && result?.status !== 'streaming') throw new ConnectionLost()
       this.state.submission = 'accepted'
       this.drafts.set(selected, '')
@@ -1237,7 +1255,8 @@ export class ChatClient {
       if (this.state.profile) this.lastChat.write({ id: selected, profile: this.state.profile })
       if (result.status && result.status !== 'streaming') this.state.activity = `Hermes accepted the prompt (${result.status}).`
     } catch (error) {
-      this.state.submission = error instanceof ConnectionLost ? 'unknown' : 'rejected'
+      const unknownPrompt = error instanceof ConnectionLost && (submitted || attachingImage)
+      this.state.submission = unknownPrompt ? 'unknown' : 'rejected'
       if (!(error instanceof ConnectionLost)) {
         for (const path of paths) {
           try { await this.gateway.request('image.detach', { session_id: runtime, profile, path }) }
@@ -1245,12 +1264,13 @@ export class ChatClient {
         }
       }
       if (error instanceof ConnectionLost) {
-        this.uncertain.add(selected)
+        if (unknownPrompt) this.uncertain.add(selected)
+        else this.uncertain.delete(selected)
         this.drafts.set(selected, draft)
       }
       if (generation !== this.selectionGeneration) return
       this.state.uncertain = this.uncertain.has(selected)
-      this.state.error = errorMessage(error)
+      this.state.error = error instanceof ConnectionLost && !unknownPrompt ? 'PDF upload interrupted. Your message was not sent; reconnect and retry.' : errorMessage(error)
       if (error instanceof ConnectionLost) this.scheduleReconnect()
       else if (submitted) {
         await this.open(selected, profile)

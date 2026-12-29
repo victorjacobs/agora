@@ -45,7 +45,7 @@ export async function checkCompactComposer(page, selector, name, report) {
       assert.equal(await send.locator('svg').count(), 1)
       assert.equal(await send.innerText(), '')
       if (expected === 56) {
-        for (const button of [send, form.getByRole('button', { name: 'Attach images', exact: true })]) {
+        for (const button of [send, form.getByRole('button', { name: 'Attach files', exact: true })]) {
           const box = await button.boundingBox()
           assert.ok(box.width >= 44 && box.height >= 44, `${name}: mobile touch target`)
         }

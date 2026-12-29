@@ -1333,6 +1333,26 @@ it.each(['creation', 'attachment', 'prompt'])('keeps a %s rejection unsent and n
   expect(clients.at(-1)!.send).not.toHaveBeenCalled()
   expect(clients.at(-1)!.newChat).not.toHaveBeenCalled()
 })
+it.each([true, false])('recovers a PDF ask only when stored evidence matches its exact submitted reference: %s', async matching => {
+  const { state, channel, api, clients } = fixture()
+  await channel.enable()
+  const root = clients[0]!
+  const prompt = '@file:`/attachments/notes.pdf`'
+  root.state.images = [{ id: 'pdf', name: 'notes.pdf', dataUrl: 'data:application/pdf;base64,JVBERi0xLjc=' }]
+  root.send = vi.fn(async () => {
+    root.state.messages.push({ key: 'submitted-pdf', role: 'user', text: prompt })
+    root.state.submission = 'unknown'; root.state.uncertain = true
+  })
+  await channel.launch()
+  vi.mocked(api.request).mockImplementation(async path => path.includes('/messages?')
+    ? { session_id: 'stored-1', profile: 'work', messages: [{ role: 'user', content: matching ? prompt : '@file:`/attachments/other.pdf`' }], pagination: { returned: 1, offset: 0, limit: 1 } }
+    : { scope, principal: 'alice', profile: 'work', entry: { id: 'stored-1', order: 1, created: 1 } })
+  await channel.recoverMapping()
+  expect(state.entries).toHaveLength(matching ? 1 : 0)
+  if (matching) expect(state.entries[0]!.ask).toBe('notes.pdf')
+  expect(root.send).toHaveBeenCalledOnce()
+})
+
 it('does not map an unknown submission without matching authoritative stored prompt evidence', async () => {
   const { state, channel, api, clients } = fixture()
   await channel.enable()

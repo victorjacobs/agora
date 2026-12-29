@@ -29,6 +29,9 @@ desktop packaging is deferred.
   with authenticated, profile-scoped downloads; code examples stay literal.
 - Text composer with send and stop controls. Keep an unsent draft during a
   temporary disconnect; show sending, running, reconnecting, and failed states.
+  Attach images and PDFs through the picker, paste or drop: up to eight files,
+  each at most 10 MiB. PDF uploads preserve the original file and render filename
+  cards with profile-scoped downloads. No inline PDF viewer; steers remain text-only.
 - Inline memory approval cards show the proposed change and explicit save/reject
   controls in the owning conversation. No separate Memory workspace, saved-memory
   editor or staged-write preview browser; Hermes memory remains enabled and
@@ -166,7 +169,7 @@ reference metadata. No shared context, models, repositories or execution setting
 ## Deferred
 
 Multiple-server/profile management, global model/provider settings, prompt editing or
-branching, non-image uploads, inline PDF viewing, voice, terminal/file browser, tasks/boards, skills,
+branching, uploads other than images/PDFs, inline PDF viewing, voice, terminal/file browser, tasks/boards, skills,
 MCP management, analytics, offline mode, and custom account
 management. No feature parity with Hermes's dashboard, Conduit, or hermes-webui.
 

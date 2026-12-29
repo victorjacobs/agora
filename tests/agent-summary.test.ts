@@ -76,6 +76,12 @@ it('takes only the earliest ordinary human display message from a validated olde
   }
 })
 
+it('keeps PDF-only asks readable without caching full attachment paths', () => {
+  expect(originalAgentAsk(page([{ id: 1, role: 'user', content: '@file:`/attachments/review notes.pdf`' }], 50), 'chat', 'work')).toEqual({ ask: 'review notes.pdf', rootKey: 'row-1' })
+  expect(originalAgentAsk(page([{ id: 1, role: 'user', content: 'Review this\n@file:`/attachments/review notes.pdf`' }], 50), 'chat', 'work')).toEqual({ ask: 'Review this', rootKey: 'row-1' })
+  expect(originalAgentAsk(page([{ role: 'user', content: '```\n@file:/attachments/example.pdf\n```' }], 50), 'chat', 'work').ask).toContain('@file:')
+})
+
 it('bounds first-message display text and keeps captions without image payloads', () => {
   const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }
   expect(originalAgentAsk(page([{ id: 1, role: 'user', content: [image] }], 50), 'chat', 'work')).toEqual({ ask: 'Image', rootKey: 'row-1' })

@@ -202,7 +202,7 @@ try {
     context.fillStyle = '#fff'; context.font = '18px sans-serif'; context.fillText('Fictional checklist', 20, 45)
     return canvas.toDataURL('image/png').split(',')[1]
   })
-  await page.getByLabel('Choose images').setInputFiles({ name: 'fictional-checklist.png', mimeType: 'image/png', buffer: Buffer.from(attachment, 'base64') })
+  await page.getByLabel('Choose files').setInputFiles({ name: 'fictional-checklist.png', mimeType: 'image/png', buffer: Buffer.from(attachment, 'base64') })
   await page.locator('.attachment-preview img').waitFor()
   let longDraft = Array(7).fill('Review the fictional release checklist before publishing.').join('\n')
   await prompt.fill(longDraft); await page.keyboard.press('Enter'); longDraft += '\n'
