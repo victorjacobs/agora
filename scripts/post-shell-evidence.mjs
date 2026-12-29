@@ -135,7 +135,7 @@ export async function checkPostProjects({ browser, fixture, origin, output, erro
       await checkMobileHeader()
       assert.equal(await page.locator('#agent-root').inputValue(), 'A new ask')
       await page.keyboard.press('Control+k')
-      await page.getByRole('combobox', { name: 'Find a project', exact: true }).waitFor()
+      await page.getByRole('combobox', { name: 'Search Agent threads', exact: true }).waitFor()
       await page.keyboard.press('Escape')
       const feedScroll = await page.locator('.agent-feed').evaluate(node => node.scrollTop)
       await checkCompactComposer(page, '#agent-root', `inbox-${width}`, report)

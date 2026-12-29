@@ -4,6 +4,7 @@ import type { SessionRow } from './hermes/types'
 import ConversationIndicators from './ConversationIndicators.vue'
 
 const props = defineProps<{
+  agent?: boolean
   sessions: SessionRow[]; query: string; loading: boolean; error: string; selected: string; limited: boolean; hasMore: boolean; moreLoading: boolean
   sessionStatus: (session: SessionRow) => 'working' | 'waiting' | undefined
   processCount: (session: SessionRow) => number
@@ -64,26 +65,27 @@ defineExpose({ open, close })
 </script>
 
 <template>
-  <dialog ref="dialog" class="conversation-switcher" aria-label="Switch project" @close="closed" @click="($event.target === dialog) && close()">
+  <dialog ref="dialog" class="conversation-switcher" :class="{ 'agent-search': agent }" :aria-label="agent ? 'Search Agent threads' : 'Switch project'" @close="closed" @click="($event.target === dialog) && close()">
+    <p v-if="agent" class="switcher-scope">Search Agent threads</p>
     <div class="switcher-search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
-      <input ref="input" type="text" role="combobox" aria-label="Find a project" aria-autocomplete="list" aria-expanded="true" aria-controls="switcher-results" :aria-activedescendant="sessions.length ? `switcher-option-${active}` : undefined" :value="query" placeholder="Find a project…" autocomplete="off" @input="$emit('search', ($event.target as HTMLInputElement).value)" @keydown="move" />
-      <button type="button" class="text-button switcher-close" aria-label="Close project switcher" @click="close">Esc</button>
+      <input ref="input" type="text" role="combobox" :aria-label="agent ? 'Search Agent threads' : 'Find a project'" aria-autocomplete="list" aria-expanded="true" aria-controls="switcher-results" :aria-activedescendant="sessions.length ? `switcher-option-${active}` : undefined" :value="query" :placeholder="agent ? 'Search Agent threads…' : 'Find a project…'" autocomplete="off" @input="$emit('search', ($event.target as HTMLInputElement).value)" @keydown="move" />
+      <button type="button" class="text-button switcher-close" :aria-label="agent ? 'Close Agent thread search' : 'Close project switcher'" @click="close">Esc</button>
     </div>
     <div class="switcher-scroll">
       <p v-if="loading" class="switcher-notice" role="status">Searching…</p>
       <p v-if="error" class="switcher-notice" role="alert">{{ error }} <button type="button" class="text-button" @click="$emit('retry')">Try again</button></p>
-      <p v-else-if="!loading && !sessions.length" class="switcher-notice" role="status">{{ query.trim() ? 'No matching projects.' : 'No projects yet.' }}</p>
-      <div id="switcher-results" role="listbox" aria-label="Projects">
+      <p v-else-if="!loading && !sessions.length" class="switcher-notice" role="status">{{ agent ? (query.trim() ? 'No matching Agent threads.' : 'No Agent threads yet.') : (query.trim() ? 'No matching projects.' : 'No projects yet.') }}</p>
+      <div id="switcher-results" role="listbox" :aria-label="agent ? 'Agent threads' : 'Projects'">
         <div v-for="(session, index) in sessions" :id="`switcher-option-${index}`" :key="`${session.profile}:${session.id}`" role="option" :aria-selected="index === active" class="switcher-option" :class="{ active: index === active }" @mouseenter="active = index" @mousedown.prevent @click="choose(session)">
-          <span class="switcher-title">{{ session.title || 'Untitled project' }}</span>
+          <span class="switcher-title">{{ session.title || (agent ? 'Agent thread' : 'Untitled project') }}</span>
           <ConversationIndicators :status="sessionStatus(session)" :process-count="processCount(session)" :unread="hasUnread(session)" :pinned="isPinned(session)" />
           <span v-if="session.id === selected" class="switcher-current">Current</span>
           <span v-if="index === active" class="switcher-enter" aria-hidden="true">↵</span>
         </div>
       </div>
-      <p v-if="limited" class="switcher-notice">Showing the first 100 message matches. Refine your search for more.</p>
-      <button v-if="hasMore" type="button" class="switcher-more text-button" :disabled="moreLoading" @click="$emit('more')">{{ moreLoading ? 'Loading…' : 'Load more projects' }}</button>
+      <p v-if="limited" class="switcher-notice">{{ agent ? 'Searching the first 100 Hermes message matches for Agent threads. Refine your search for more.' : 'Showing the first 100 message matches. Refine your search for more.' }}</p>
+      <button v-if="hasMore" type="button" class="switcher-more text-button" :disabled="moreLoading" @click="$emit('more')">{{ moreLoading ? 'Loading…' : agent ? 'Load older Agent threads' : 'Load more projects' }}</button>
     </div>
     <footer class="switcher-footer"><span>↑ ↓ to navigate</span><span>↵ to open</span></footer>
   </dialog>
@@ -93,6 +95,8 @@ defineExpose({ open, close })
 .conversation-switcher { width: min(560px, calc(100vw - 32px)); max-width: 560px; max-height: min(560px, 75dvh); padding: 0; margin: 14dvh auto auto; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 18px 70px #0004; overflow: hidden; }
 .conversation-switcher::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); }
 .switcher-search { display: flex; align-items: center; gap: 12px; padding: 17px 18px; border-bottom: 1px solid var(--border); }
+.switcher-scope { margin: 0; padding: 12px 18px 0; font-size: 12px; color: var(--muted); }
+.agent-search .switcher-scroll { max-height: min(380px, calc(75dvh - 145px)); }
 .switcher-search svg { width: 20px; height: 20px; color: var(--muted); flex-shrink: 0; }
 .switcher-search input { flex: 1; min-width: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); font-size: 15px; outline: none; }
 .switcher-close { font-size: 11px; color: var(--muted); }

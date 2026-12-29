@@ -58,6 +58,9 @@ sign-in. Agora provides the chat interface.
   visible with a retry action. See [pin migration and limits](docs/server-pins.md).
 - A conversation switcher from the sidebar's magnifier or **⌘K / Ctrl+K**. Type to search, use ↑/↓ to choose,
   Enter to open, and Escape to close.
+  In Agent it is **Search Agent threads**: accepted threads only in the verified
+  scope, including original asks and older native message matches beyond the feed.
+  Projects keeps its own search. Agent needs no New ask button beside its root composer.
 - Expandable tool activity and background-task progress, results, and errors.
   Subagents use a single collapsed line per task group, with active/problem counts
   always visible and full goals, tool progress and literal results on expansion.

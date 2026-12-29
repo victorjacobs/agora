@@ -57,10 +57,6 @@ watch(metadataScope, value => {
   localWorkspaces.scope(endpoint || '', principal || '', profile || '')
 })
 function chooseWorkspace(value: string) { selectView(value as typeof view.value) }
-function newConversation() {
-  if (view.value === 'agent') { agentChannel.close(); void nextTick(() => document.getElementById('agent-root')?.focus()) }
-  else newChat()
-}
 function reloadWorkspaceMetadata(event: StorageEvent) { if (event.key === null || event.key.startsWith('agora.workspaces:')) localWorkspaces.reload() }
 const agent = reactive(agentChannelState())
 const selectedThreadState = computed(() => {
@@ -134,6 +130,9 @@ const composerPointer = window.matchMedia('(pointer: coarse)')
 const dialog = ref<HTMLDialogElement>()
 const switcher = ref<InstanceType<typeof ConversationSwitcher>>()
 const switcherOpen = ref(false)
+const switcherAgent = ref(false)
+let switcherScope = ''
+const switcherSessions = computed(() => switcherAgent.value ? agentChannel.searchResults() : visibleSessions.value)
 const switcherShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
 let previousSearch = ''
 const dialogKind = ref<'rename' | 'delete'>('rename')
@@ -237,8 +236,10 @@ async function openSwitcher() {
   if (switcherOpen.value) { switcher.value?.close(); return }
   const fromDrawer = sidebarOpen.value
   closeSidebar()
-  previousSearch = state.searchQuery
-  chat.searchConversations('')
+  switcherAgent.value = view.value === 'agent' && agent.enabled
+  switcherScope = metadataScope.value
+  if (switcherAgent.value) agentChannel.searchConversations('')
+  else { previousSearch = state.searchQuery; chat.searchConversations('') }
   switcherOpen.value = true
   if (fromDrawer) {
     await nextTick()
@@ -249,8 +250,20 @@ async function openSwitcher() {
 
 function closeSwitcher() {
   switcherOpen.value = false
-  chat.searchConversations(previousSearch)
+  if (switcherAgent.value) agentChannel.searchConversations('')
+  else chat.searchConversations(previousSearch)
 }
+function searchSwitcher(query: string) {
+  if (switcherAgent.value) agentChannel.searchConversations(query)
+  else chat.searchConversations(query)
+}
+function selectSwitcherSession(session: SessionRow) {
+  if (switcherAgent.value) {
+    if (!agent.enabled || state.connection !== 'ready' || view.value !== 'agent' || switcherScope !== metadataScope.value || !switcherSessions.value.some(row => row.id === session.id && row.profile === session.profile)) return
+    void agentChannel.open(session.id)
+  } else void selectSession(session)
+}
+watch([metadataScope, view], () => { if (switcherOpen.value) { previousSearch = ''; switcher.value?.close() } }, { flush: 'sync' })
 
 function globalKey(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k' && !event.isComposing && !showSignIn.value && !checkingSession.value) {
@@ -361,10 +374,10 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
     <dialog ref="navigationSheet" class="navigation-sheet" :class="{ 'conversation-drawer': mobile, 'drawer-dragging': drawerDragging }" :style="mobile ? { '--drawer-progress': drawerProgress } : undefined" @touchstart.passive="startDrawer($event, false)" aria-label="Navigation" @cancel.prevent="closeSidebar" @close="closeSidebar" @click="($event.target === navigationSheet) && closeSidebar()"><div id="mobile-navigation-content"></div></dialog>
     <Teleport defer to="#mobile-navigation-content" :disabled="!mobile && view !== 'agent' && !sidebarOpen">
     <aside class="sidebar" :class="{ open: sidebarOpen }" :aria-label="mobile ? 'Application navigation' : view === 'chat' ? 'Projects' : view === 'results' ? 'Results navigation' : 'Workspace navigation'">
-      <header v-if="!mobile && view !== 'agent'" class="inbox-heading"><WorkspaceHeading :value="view" :agent="agent.enabled" :search-open="switcherOpen" :actions="view === 'chat'" @select="chooseWorkspace" @search="openSwitcher" @new="newConversation" /><button v-if="view === 'cron'" class="text-button" :disabled="!cronView?.ready || cronView?.busy" aria-label="New cron job" @click="cronView?.newJob()">+</button></header>
+      <header v-if="!mobile && view !== 'agent'" class="inbox-heading"><WorkspaceHeading :value="view" :agent="agent.enabled" :search-open="switcherOpen" :actions="view === 'chat'" @select="chooseWorkspace" @search="openSwitcher" @new="newChat" /><button v-if="view === 'cron'" class="text-button" :disabled="!cronView?.ready || cronView?.busy" aria-label="New cron job" @click="cronView?.newJob()">+</button></header>
       <div v-if="mobile" class="sidebar-heading">
         <h2>Navigation</h2>
-        <button class="sidebar-search text-button" aria-label="Search projects" aria-haspopup="dialog" :aria-expanded="switcherOpen" aria-keyshortcuts="Meta+K Control+K" :title="`Search projects (${switcherShortcut})`" @click="openSwitcher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></svg></button>
+        <button class="sidebar-search text-button" :aria-label="view === 'agent' ? 'Search Agent threads' : 'Search projects'" aria-haspopup="dialog" :aria-expanded="switcherOpen" aria-keyshortcuts="Meta+K Control+K" :title="`${view === 'agent' ? 'Search Agent threads' : 'Search projects'} (${switcherShortcut})`" @click="openSwitcher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></svg></button>
         <button ref="closeMenuButton" class="mobile-close text-button" aria-label="Close navigation" @click="closeSidebar()">×</button>
 
       </div>
@@ -455,11 +468,11 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
       <ResultsView v-show="view === 'results'" :active="view === 'results'" :connected="state.connection === 'ready'" :profile="state.profile" :job-id="resultJob" @jobs="resultJobs = $event; if (resultJob && !$event.some(job => job.id === resultJob)) resultJob = ''" @manage="manageResult" />
 
       <p v-if="workspace.error" class="banner warning" role="status">{{ workspace.error }}</p>
-      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :metadata-available="workspace.available" :saved="id => localWorkspaces.saved({ id, profile: state.launchProfile || '' })" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @bookmark="localWorkspaces.bookmark({ id: $event, profile: state.launchProfile || '' })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false"><template #heading><WorkspaceHeading value="agent" :agent="agent.enabled" :search-open="switcherOpen" @select="chooseWorkspace" @search="openSwitcher" @new="newConversation" /></template></AgentView>
+      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :metadata-available="workspace.available" :saved="id => localWorkspaces.saved({ id, profile: state.launchProfile || '' })" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @bookmark="localWorkspaces.bookmark({ id: $event, profile: state.launchProfile || '' })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false"><template #heading><WorkspaceHeading value="agent" :agent="agent.enabled" :search-open="switcherOpen" @select="chooseWorkspace" @search="openSwitcher" /></template></AgentView>
       <ChatSurface v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @following="ordinaryFollowing = $event" @focus="composerFocused = true" @blur="composerFocused = false" />
     </main>
 
-    <ConversationSwitcher ref="switcher" :sessions="visibleSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => chat.hasUnreadReply(session)" :is-pinned="pins.isPinned" :query="state.searchQuery" :loading="searching ? state.searchLoading : state.listLoading && state.sessionsOffset === 0" :error="state.searchError || state.listError" :selected="state.selected" :limited="searching && state.searchResults.length >= 100" :has-more="state.sessionsOffset < state.total" :more-loading="state.listMoreLoading" @search="chat.searchConversations($event)" @select="selectSession" @close="closeSwitcher" @retry="searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="chat.refreshSessions(true)" />
+    <ConversationSwitcher ref="switcher" :agent="switcherAgent" :sessions="switcherSessions" :session-status="session => chat.sessionStatus(session)" :process-count="session => chat.sessionProcessCount(session)" :has-unread="session => switcherAgent ? Boolean(agent.entries.find(entry => entry.id === session.id)?.unread) : chat.hasUnreadReply(session)" :is-pinned="session => !switcherAgent && pins.isPinned(session)" :query="switcherAgent ? agent.searchQuery : state.searchQuery" :loading="switcherAgent ? agent.searchLoading : searching ? state.searchLoading : state.listLoading && state.sessionsOffset === 0" :error="switcherAgent ? agent.searchError : state.searchError || state.listError" :selected="switcherAgent ? agent.selected : state.selected" :limited="switcherAgent ? agent.searchLimited : searching && state.searchResults.length >= 100" :has-more="switcherAgent ? !agent.searchQuery.trim() && agent.hasMore : state.sessionsOffset < state.total" :more-loading="switcherAgent ? agent.loading : state.listMoreLoading" @search="searchSwitcher" @select="selectSwitcherSession" @close="closeSwitcher" @retry="switcherAgent ? agentChannel.searchConversations(agent.searchQuery) : searching ? chat.searchConversations(state.searchQuery) : chat.refreshSessions()" @more="switcherAgent ? agentChannel.refresh(true) : chat.refreshSessions(true)" />
 
     <dialog ref="dialog" @cancel="mutationPending && $event.preventDefault()">
       <form @submit.prevent="mutate">

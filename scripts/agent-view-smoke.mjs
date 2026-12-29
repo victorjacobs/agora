@@ -460,6 +460,10 @@ try {
     console.log(`Auto-thread passed: ${resolve(output, 'auto-thread.json')}`)
   }
   async function navigate(page, destination) { await page.locator('.workspace-switcher:visible').first().selectOption(destination) }
+  if (!process.env.AGORA_AUTO_THREAD_ONLY && !process.env.AGORA_ROOT_HANDOFF_ONLY) {
+    const { checkAgentSearch } = await import('./agent-search-evidence.mjs')
+    await checkAgentSearch({ browser, fixture, origin, output, errors, calls, rows, references })
+  }
   if (process.env.AGORA_AUTO_THREAD_ONLY === '1') {
     await checkAutoThread()
   } else if (process.env.AGORA_POST_ONLY === '1') {
@@ -812,9 +816,9 @@ try {
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click(); await capture(phone, 'mobile-agent-sidebar')
   assert.equal(await phone.locator('.navigation-sheet [data-agent-id]').count(), 0)
   assert.equal(await phone.getByRole('navigation', { name: 'Session history', exact: true }).getByRole('button', { name: 'First independent task', exact: true }).count(), 0)
-  await phone.getByRole('dialog', { name: 'Navigation' }).getByRole('button', { name: 'Search projects', exact: true }).click()
-  await phone.getByRole('combobox', { name: 'Find a project' }).waitFor()
-  await phone.getByRole('button', { name: 'Close project switcher', exact: true }).click()
+  await phone.getByRole('dialog', { name: 'Navigation' }).getByRole('button', { name: 'Search Agent threads', exact: true }).click()
+  await phone.getByRole('combobox', { name: 'Search Agent threads' }).waitFor()
+  await phone.getByRole('button', { name: 'Close Agent thread search', exact: true }).click()
   await phone.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await phone.getByRole('button', { name: 'Close navigation', exact: true }).click()
   await phone.locator('[data-agent-id=backup]').getByRole('button', { name: /^Open thread:/ }).click()

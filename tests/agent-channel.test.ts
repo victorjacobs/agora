@@ -7,6 +7,79 @@ import { deferred } from './helpers/deferred'
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
 const summary = (extra = {}) => ({ id: 'existing', order: 1, created: 1, ask: 'Original first ask', rootKey: 'row-1', title: 'Cached title', updated: 100, replyCount: 7, latestReplyId: 10, readThrough: 0, unread: true, unreadKey: 'row-10', cachedAt: 100, ...extra })
 const snapshot = (entries: unknown[] = [summary()], extra = {}) => ({ scope, principal: 'alice', profile: 'work', entries, hasMore: false, summaryCache: true, summaryPending: false, ...extra })
+it('searches original asks and older accepted threads only, without hydrating the feed or prepared chats', async () => {
+  const { channel, state, api, clients } = fixture()
+  await channel.enable()
+  state.entries = [summary({ ask: 'Needle in original ask', title: 'Unrelated generated title' })]
+  state.memberIds.add('prepared')
+  vi.spyOn(api, 'searchSessions').mockResolvedValue({ results: [
+    { id: 'project', profile: 'work', title: 'Needle project' },
+    { id: 'older', profile: 'work', title: 'Older thread' },
+    { id: 'prepared', profile: 'work' },
+    { id: 'foreign', profile: 'other' },
+    { id: 'child', profile: 'work', source: 'subagent' },
+  ] })
+  vi.mocked(api.request).mockClear().mockImplementation(async path => {
+    const ids = new URL(path, 'https://agora.test').searchParams.getAll('id')
+    expect(ids).toEqual(['project', 'older', 'prepared'])
+    return snapshot([{ id: 'older', order: 1, created: 1 }], { preparedIds: ['prepared'] })
+  })
+  channel.searchConversations('needle')
+  await vi.waitFor(() => expect(state.searchLoading).toBe(false))
+  expect(api.searchSessions).toHaveBeenCalledWith('needle', 'work')
+  expect(channel.searchResults().map(row => row.id)).toEqual(['existing', 'older'])
+  expect(api.request).toHaveBeenCalledTimes(1)
+  expect(state.entries.map(row => row.id)).toEqual(['existing'])
+  expect(clients).toHaveLength(1)
+})
+
+it('bounds native search membership checks and reports the native result cap without hydrating threads', async () => {
+  const { channel, state, api, clients } = fixture()
+  await channel.enable()
+  const rows = Array.from({ length: 100 }, (_, index) => ({ id: `match-${index}`, profile: 'work' }))
+  vi.spyOn(api, 'searchSessions').mockResolvedValue({ results: rows })
+  vi.mocked(api.request).mockClear().mockImplementation(async path => {
+    const ids = new URL(path, 'https://agora.test').searchParams.getAll('id')
+    return snapshot(ids.map((id, index) => ({ id, order: index + 1, created: 1 })))
+  })
+  channel.searchConversations('match')
+  await vi.waitFor(() => expect(state.searchLoading).toBe(false))
+  expect(vi.mocked(api.request).mock.calls.map(([path]) => new URL(path, 'https://agora.test').searchParams.getAll('id').length)).toEqual([40, 40, 20])
+  expect(channel.searchResults()).toHaveLength(100)
+  expect(state.searchLimited).toBe(true)
+  expect(state.entries).toEqual([])
+  expect(clients).toHaveLength(1)
+  channel.searchConversations('')
+  expect(channel.searchResults()).toEqual([])
+  expect(state.searchLimited).toBe(false)
+})
+
+it('discards older queries, membership failures and responses after scope replacement', async () => {
+  const { channel, state, api } = fixture()
+  await channel.enable()
+  const delayed = deferred<{ results: { id: string }[] }>()
+  vi.spyOn(api, 'searchSessions').mockReturnValueOnce(delayed.promise).mockResolvedValue({ results: [{ id: 'older' }] })
+  channel.searchConversations('first')
+  await vi.waitFor(() => expect(api.searchSessions).toHaveBeenCalledTimes(1))
+  vi.mocked(api.request).mockRejectedValue(new Error('Unavailable'))
+  channel.searchConversations('second')
+  await vi.waitFor(() => expect(state.searchLoading).toBe(false))
+  expect(state.searchError).toMatch(/Agent/)
+  expect(channel.searchResults()).toEqual([])
+  delayed.resolve({ results: [{ id: 'stale' }] })
+  await Promise.resolve()
+  expect(channel.searchResults()).toEqual([])
+  const membership = deferred<unknown>()
+  vi.mocked(api.request).mockReturnValue(membership.promise)
+  channel.searchConversations('third')
+  await vi.waitFor(() => expect(api.searchSessions).toHaveBeenCalledTimes(3))
+  channel.scope('https://hermes.test', 'bob', 'work')
+  membership.resolve(snapshot([{ id: 'older', order: 1, created: 1 }]))
+  await Promise.resolve()
+  expect(state.searchQuery).toBe('')
+  expect(channel.searchResults()).toEqual([])
+})
+
 it('acknowledges Agent references read in a project only through the observed scoped conversation', () => {
   const { channel, state } = fixture()
   state.entries = [summary()]

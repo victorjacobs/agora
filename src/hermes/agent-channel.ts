@@ -29,7 +29,7 @@ export function agentReplyCount(entry: AgentEntry, state?: ReturnType<typeof ini
   return visibleReplies(state.messages)
 }
 export function agentChannelState() {
-  return { modelPreference: undefined as ModelChoice | null | undefined, modelReady: false, modelRestoring: false, modelError: '', modelSaving: false, entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', summaryCache: false, root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
+  return { searchQuery: '', searchLoading: false, searchError: '', searchLimited: false, searchMatches: [] as SessionRow[], modelPreference: undefined as ModelChoice | null | undefined, modelReady: false, modelRestoring: false, modelError: '', modelSaving: false, entries: [] as AgentEntry[], memberIds: new Set<string>(), membershipError: '', summaryCache: false, root: undefined as AgentClient | undefined, selected: '', threads: new Map<string, AgentClient>(), enabled: false, loaded: false, loading: false, busy: false, hasMore: false, error: '', recoveryKind: '' as '' | 'mapping' | 'unknown' | 'unsent', recovery: undefined as AgentClient | undefined }
 }
 export type AgentChannelState = ReturnType<typeof agentChannelState>
 function reference(value: unknown): AgentEntry {
@@ -100,6 +100,8 @@ export class AgentChannel {
   private previewing = new Set<string>()
   private invalidatedPreviews = new Map<string, ReadingObservation>()
   private checkingMembership = new Set<string>()
+  private searchRevision = 0
+  private searchTimer?: ReturnType<typeof setTimeout>
   private previews: Array<{ id: string; generation: number; refresh: boolean; observation: ReadingObservation; resolve: () => void }> = []
   private drafts = new Map<string, { draft: string; images: ReturnType<typeof initialState>['images'] }>()
   onChange: () => void = () => {}
@@ -440,12 +442,8 @@ export class AgentChannel {
         const query = batch.map(id => `&id=${encodeURIComponent(id)}`).join('')
         const result = await this.api.request<{ scope: string; principal: string; profile: string; entries: unknown[]; preparedIds?: unknown; hasMore: boolean }>(this.path() + query)
         if (!this.current(generation) || !this.state.enabled) return
-        if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > batch.length || result.hasMore !== false) throw new Error('Invalid Agent membership lookup.')
-        const entries = result.entries.map(reference)
-        const prepared = result.preparedIds === undefined ? [] : result.preparedIds
-        if (!Array.isArray(prepared) || prepared.length > batch.length || prepared.some(id => typeof id !== 'string' || !batch.includes(id))) throw new Error('Invalid Agent prepared membership lookup.')
-        const members = [...entries.map(entry => entry.id), ...prepared as string[]]
-        if (new Set(members).size !== members.length || entries.some(entry => !batch.includes(entry.id))) throw new Error('Invalid Agent membership lookup.')
+        const { entries, prepared } = this.checkedMembership(result, batch)
+        const members = [...entries.map(entry => entry.id), ...prepared]
         members.forEach(id => this.state.memberIds.add(id))
         this.state.membershipError = ''
       }
@@ -454,6 +452,56 @@ export class AgentChannel {
     } finally {
       if (this.current(generation)) ids.forEach(id => this.checkingMembership.delete(id))
     }
+  }
+  private checkedMembership(result: { scope: string; principal: string; profile: string; entries: unknown[]; preparedIds?: unknown; hasMore: boolean }, batch: string[]) {
+    if (result.scope !== this.key || result.principal !== this.principal || result.profile !== this.profile || !Array.isArray(result.entries) || result.entries.length > batch.length || result.hasMore !== false) throw new Error('Invalid Agent membership lookup.')
+    const entries = result.entries.map(reference)
+    const prepared = result.preparedIds === undefined ? [] : result.preparedIds
+    if (!Array.isArray(prepared) || prepared.length > batch.length || prepared.some(id => typeof id !== 'string' || !batch.includes(id))) throw new Error('Invalid Agent prepared membership lookup.')
+    const members = [...entries.map(entry => entry.id), ...prepared as string[]]
+    if (new Set(members).size !== members.length || entries.some(entry => !batch.includes(entry.id))) throw new Error('Invalid Agent membership lookup.')
+    return { entries, prepared: prepared as string[] }
+  }
+  searchResults(): SessionRow[] {
+    if (!this.key || !this.state.enabled) return []
+    const query = this.state.searchQuery.trim().toLocaleLowerCase()
+    const loaded = this.state.entries.filter(entry => !query || [entry.ask, entry.title, entry.id].some(value => value?.toLocaleLowerCase().includes(query)))
+      .map(entry => ({ id: entry.id, profile: this.profile, title: entry.ask || entry.title }))
+    const seen = new Set<string>()
+    return [...loaded, ...this.state.searchMatches].filter(row => !seen.has(row.id) && Boolean(seen.add(row.id)))
+  }
+  searchConversations(query: string) {
+    clearTimeout(this.searchTimer)
+    const revision = ++this.searchRevision
+    this.state.searchQuery = query
+    this.state.searchMatches = []; this.state.searchError = ''; this.state.searchLimited = false
+    this.state.searchLoading = Boolean(query.trim()) && this.state.enabled
+    if (!this.key || !this.state.enabled || !query.trim()) return
+    this.searchTimer = setTimeout(() => { void this.fetchSearch(query.trim(), revision) }, 250)
+  }
+  private async fetchSearch(query: string, revision: number) {
+    const generation = this.generation
+    const owns = () => this.current(generation) && this.state.enabled && revision === this.searchRevision
+    try {
+      const result = await this.api.searchSessions(query, this.profile)
+      if (!owns()) return
+      if (!Array.isArray(result.results) || result.results.length > 100) throw new Error('Invalid search response.')
+      const rows = [...new Map(result.results.filter(row => row && typeof row.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(row.id) && (!row.profile || row.profile === this.profile) && !['cron', 'subagent'].includes(row.source || '')).map(row => [row.id, row])).values()]
+      const accepted = new Set<string>()
+      // Positive accepted membership, never the broader prepared/member exclusion cache.
+      // The native search is capped at 100; no feed or transcript crawl is needed.
+      for (let offset = 0; offset < rows.length; offset += 40) {
+        if (!owns()) return
+        const ids = rows.slice(offset, offset + 40).map(row => row.id)
+        const response = await this.api.request<Metadata & { preparedIds?: unknown }>(this.path() + ids.map(id => `&id=${encodeURIComponent(id)}`).join(''))
+        if (!owns()) return
+        this.checkedMembership(response, ids).entries.forEach(entry => accepted.add(entry.id))
+      }
+      this.state.searchMatches = rows.filter(row => accepted.has(row.id)).map(row => ({ ...row, profile: this.profile }))
+      this.state.searchLimited = result.results.length >= 100
+    } catch {
+      if (owns()) this.state.searchError = 'Could not search Agent threads. Try again.'
+    } finally { if (owns()) this.state.searchLoading = false }
   }
   async refresh(more = false) {
     if (!this.key || this.state.loading) return
@@ -750,6 +798,7 @@ export class AgentChannel {
     }
   }
   dispose() {
+    clearTimeout(this.searchTimer); this.searchRevision++
     this.generation++; this.read++; this.opening++; this.modelRevision++; this.modelRestore++
     this.preparedPersistence = false; this.preparing.clear(); this.localPrepared.clear()
     this.modelSaveFailed = false; this.modelLocalChoice = false; this.requestedModel = undefined; this.restoringModel = undefined; this.modelPersistence = false

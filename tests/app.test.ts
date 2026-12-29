@@ -265,10 +265,13 @@ describe('chat interface', () => {
       vi.spyOn(client, 'open').mockResolvedValue()
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
       await nextTick()
-      host.querySelector<HTMLButtonElement>('[aria-label="Close project switcher"]')!.click()
+      host.querySelector<HTMLButtonElement>('[aria-label="Close Agent thread search"]')!.click()
       await nextTick()
       expect(host.querySelector('.agent-workspace')).not.toBeNull()
       expect(client.state.uncertain).toBe(false)
+      // Agent search no longer offers classic chats; the classic switcher belongs to Projects.
+      chooseWorkspace(host, 'chat')
+      await nextTick()
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
       await nextTick()
       host.querySelector<HTMLElement>('.conversation-switcher [role="option"]')!.click()
@@ -1156,6 +1159,46 @@ describe('chat interface', () => {
     expect(host.querySelector('.activity')).toBeNull()
   })
 
+  it('routes Agent keyboard search to its exact thread and closes it on scope loss without touching project search', async () => {
+    window.history.replaceState(null, '', '/?view=agent')
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value() { this.open = true } },
+      close: { configurable: true, value() { this.open = false; this.dispatchEvent(new Event('close')) } },
+    })
+    vi.spyOn(AgentChannel.prototype, 'enable').mockImplementation(async function (this: AgentChannel) {
+      this.state.enabled = true
+      this.state.entries = [{ id: 'accepted', order: 1, created: 1, ask: 'Original accepted ask' }]
+    })
+    const openAgent = vi.spyOn(AgentChannel.prototype, 'open').mockResolvedValue()
+    const { host, client } = mountApp('ready', 'https://hermes.test')
+    Object.assign(client.state, { principal: 'alice', launchProfile: 'work', searchQuery: 'project filter', draft: 'Project draft' })
+    const openClassic = vi.spyOn(client, 'open').mockResolvedValue()
+    const unmount = cleanup
+    cleanup = () => {
+      unmount(); window.history.replaceState(null, '', '/')
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+    await nextTick(); await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+    await nextTick()
+    const palette = host.querySelector<HTMLDialogElement>('.conversation-switcher')!
+    expect(palette.getAttribute('aria-label')).toBe('Search Agent threads')
+    const option = palette.querySelector<HTMLElement>('[role="option"]')!
+    expect(option.textContent).toContain('Original accepted ask')
+    option.click(); await nextTick()
+    expect(openAgent).toHaveBeenCalledExactlyOnceWith('accepted')
+    expect(openClassic).not.toHaveBeenCalled()
+    expect([client.state.searchQuery, client.state.draft]).toEqual(['project filter', 'Project draft'])
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
+    await nextTick()
+    expect(palette.open).toBe(true)
+    client.state.connection = 'expired'
+    await nextTick()
+    expect(palette.open).toBe(false)
+    option.click()
+    expect(openAgent).toHaveBeenCalledTimes(1)
+  })
   it('switches conversations with Command/Ctrl K and restores the previous search and draft on close', async () => {
     Object.defineProperties(HTMLDialogElement.prototype, {
       showModal: { configurable: true, value() { this.setAttribute('open', '') } },

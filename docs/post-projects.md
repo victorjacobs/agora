@@ -11,13 +11,14 @@ the navigation drawer. The right header has a title and one keyboard-accessible
 overflow menu, not a row of duplicate actions.
 
 Mobile has one navigation drawer. Top-level headers show a hamburger and static
-title, without a workspace dropdown. Project search lives in the drawer and
-⌘K / Ctrl+K; the inbox's root composer makes a New ask header button redundant.
+title, without a workspace dropdown. Search lives in the drawer and
+⌘K / Ctrl+K; the inbox's root composer makes a New ask header button redundant
+on both desktop and mobile. Projects retains New project.
 Threads show only Back to Agent, title/model and contextual overflow (For later
 and Open chat), not a hamburger or duplicate Close thread. Back preserves inbox
 scroll/drafts and exposes its drawer button; the existing edge swipe still opens
 that same drawer from a thread. Unread markers remain in the drawer and on the
-top-level hamburger. Desktop navigation is unchanged.
+top-level hamburger.
 
 ## Requests
 
@@ -46,6 +47,24 @@ Desktop sends, Projects and thread replies are unchanged.
 
 Mobile asks have no message divider lines; each local day has one heading rule.
 Thread day lines, ask spacing and unread markers retain their existing behavior.
+
+### Agent search
+
+The Agent magnifier, drawer search while in Agent, and ⌘K / Ctrl+K open the
+existing switcher labelled **Search Agent threads**. It matches loaded original
+asks/titles/IDs and Hermes's native stored-message search, including older threads
+outside the loaded feed. Native candidates require positive accepted membership
+in the current verified endpoint/principal/profile; prepared sessions and Projects
+are not results. Search ignores the inbox filters without changing them.
+
+Native message search is limited to 100 Hermes matches before membership filtering;
+the dialog says to refine the query when that limit is reached. Membership reads
+use batches of at most 40 references. Searching does not hydrate transcripts or
+crawl the feed. Blank search lists loaded accepted threads and offers explicit
+older-page loading. Selecting uses the exact existing live Agent thread, not
+classic chat; Back returns to the inbox with its filter and independent drafts.
+Query/scope replacement and dialog closure discard pending results. Projects
+search and its prior query remain separate; no new API or persistence is added.
 
 ## Compact composer
 
@@ -192,6 +211,12 @@ for name in desktop-light-split desktop-dark-split desktop-dark-inbox desktop-em
   cp "$AGORA_EVIDENCE_DIR/$name.png" "docs/screenshots/post-$name.png"
 done
 ```
+
+Full and Post-only runs also write `agent-search.json` and `agent-search-*.png`:
+desktop light/dark and mobile actual-Vue fixtures check mixed native results,
+prepared exclusion, original asks, a thread beyond the initial 40-row feed,
+keyboard/drawer entry, exact live-thread selection, browser Back and retained
+drafts/filters. These are synthetic Chromium checks, not live login or physical iOS.
 
 For focused mobile Send → live thread → Back and unchanged desktop Send checks,
 run the same harness with `AGORA_AUTO_THREAD_ONLY=1`. It gates next-root setup
