@@ -1137,6 +1137,36 @@ describe('chat recovery and session ownership', () => {
     chat.dispose()
   })
 
+  it('allows an explicit provider switch after a terminal quota failure without replaying the prompt', async () => {
+    const { state, gateway, chat } = setup('a')
+    const providers = [
+      { slug: 'openai-codex', name: 'Codex', models: ['codex-model'] },
+      { slug: 'configured', name: 'Configured', models: ['other-model'] },
+    ]
+    const ordinary = vi.mocked(gateway.request).getMockImplementation()!
+    vi.mocked(gateway.request).mockImplementation(async (method, params, timeout) => {
+      if (method === 'model.options') return { providers, model: 'codex-model', provider: 'openai-codex' }
+      if (method === 'config.set') return { value: 'other-model', scope: 'session' }
+      return ordinary(method, params, timeout)
+    })
+    await chat.start('work')
+    await chat.refreshSettings()
+    state.draft = 'Original ask'
+    await chat.send()
+    expect(state.running).toBe(true)
+    gateway.onEvent?.({ type: 'message.complete', session_id: 'runtime-a', payload: { status: 'error', text: '', error: 'Codex subscription usage limit reached', recoverable: true } })
+    await vi.waitFor(() => expect(state.error).toBe('Codex subscription usage limit reached'))
+    expect(state.running).toBe(false)
+    await chat.chooseModel({ model: 'other-model', provider: 'configured' })
+    await chat.refreshSettings()
+    expect(state).toMatchObject({ model: 'other-model', provider: 'configured', settingsError: '', settingsPending: false })
+    expect(gateway.request).toHaveBeenCalledWith('config.set', { key: 'model', value: 'other-model --provider configured --session', session_id: 'runtime-a', profile: 'work', scope: 'session', confirm_expensive_model: false }, 300_000)
+    expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(1)
+    state.draft = 'Explicit next ask'
+    expect(chat.canSend()).toBe(true)
+    chat.dispose()
+  })
+
   it('requires explicit confirmation and does not claim a deferred model is already active', async () => {
     const { state, gateway, chat } = setup('a')
     await chat.start('work')

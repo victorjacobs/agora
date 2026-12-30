@@ -27,6 +27,15 @@ const slashPicker = ref<InstanceType<typeof SlashCommands>>()
 const composerFocused = ref(false)
 const composerPointer = window.matchMedia('(pointer: coarse)')
 const following = ref(true)
+let holdPosition = props.state.running
+let awaitingHistory = !props.state.messages.length
+let scrollRevision = 0
+watch(() => [props.state.running, props.state.connection], ([running, connection]) => {
+  if (!running || connection !== 'ready') return
+  holdPosition = true
+  // Suspend read acknowledgements before parents can observe a newly appended reply.
+  if (!awaitingHistory) { following.value = false; emit('following', false) }
+}, { flush: 'sync' })
 const inlineScrolling = computed(() => props.inlineReply && !props.mobile)
 const userName = computed(() => props.state.authRequired && props.state.identity !== 'Signed in' ? props.state.identity || 'You' : 'You')
 const showingThinking = computed(() => props.state.running && !props.state.compressing && !props.state.activity && !props.state.messages.some(message => message.tool?.status === 'running'))
@@ -62,8 +71,8 @@ const displayedRequests = computed(() => props.state.requests)
 const displayedApprovals = computed(() => props.state.approvals.filter(approval => !props.state.requests.some(request => request.method === 'approval' && approval.request_id && request.params.request_id === approval.request_id)))
 const actionsDisabled = computed(() => props.disabled || props.state.connection !== 'ready' || props.state.actionPending || props.state.settingsPending)
 function scrollElement() { return inlineScrolling.value ? scrolling.value : transcript.value }
-function trackScroll() { const element = scrollElement(); if (element) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 100 }
-async function scrollToLatest(force = true) { await nextTick(); if (!force && !following.value) return; const element = scrollElement(); if (element && element.scrollTop < element.scrollHeight - element.clientHeight) element.scrollTop = element.scrollHeight; following.value = true }
+function trackScroll(event?: Event) { if (event) scrollRevision++; const element = scrollElement(); if (element?.clientHeight) following.value = element.scrollHeight - element.scrollTop - element.clientHeight < 2 }
+async function scrollToLatest(force = true) { const revision = scrollRevision; await nextTick(); if (revision !== scrollRevision || !force && (holdPosition || !following.value)) return; const element = scrollElement(); if (element && element.scrollTop < element.scrollHeight - element.clientHeight) element.scrollTop = element.scrollHeight; following.value = true }
 function visibleHistoryAnchor(element: HTMLElement) {
   const top = element.getBoundingClientRect().top
   const row = [...(transcriptContent.value?.querySelectorAll<HTMLElement>(':scope > .message, :scope > .background-tasks') || [])].find(row => {
@@ -122,15 +131,18 @@ function resizeComposer() {
 }
 watch(() => [props.state.messages.length, props.state.messages.at(-1)?.text, props.state.messages.at(-1)?.reasoning?.text, props.state.requests.length, props.state.approvals.length, props.state.compressing, props.state.running, props.state.activity, ...props.state.tasks.map(task => `${task.key}:${task.status}`), ...(props.inlineReply ? [props.state.images.length, props.state.processError, ...props.state.processes.map(process => `${process.id}:${process.status}`)] : [])], (current, previous) => {
   if (current.length === previous.length && current.every((value, index) => value === previous[index])) return
-  if (following.value) void scrollToLatest(false)
+  if (awaitingHistory && props.state.messages.length) { awaitingHistory = false; if (following.value) void scrollToLatest() }
+  else if (holdPosition) trackScroll()
+  else if (following.value) void scrollToLatest(false)
 }, { flush: 'post' })
-watch(() => props.state.selected, () => { following.value = true; void scrollToLatest() })
+watch(() => [props.state.selected, props.state.profile], () => { awaitingHistory = !props.state.messages.length; holdPosition = props.state.running; following.value = true; void scrollToLatest() }, { flush: 'sync' })
 watch([() => props.state.draft, composer, () => props.mobile, () => props.inlineReply], resizeComposer, { flush: 'post' })
 watch(following, value => emit('following', value), { flush: 'post' })
 onMounted(() => {
+  void scrollToLatest()
   window.addEventListener('resize', resizeComposer)
   if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => { if (scrollElement()?.clientHeight) void scrollToLatest(false) })
+    resizeObserver = new ResizeObserver(() => { if (holdPosition) trackScroll(); else if (scrollElement()?.clientHeight) void scrollToLatest(false) })
     for (const element of [scrolling.value, transcript.value, transcriptContent.value, footer.value]) if (element) resizeObserver.observe(element)
   }
   emit('following', following.value)
@@ -139,7 +151,7 @@ onBeforeUnmount(() => { resizeObserver?.disconnect(); window.removeEventListener
 </script>
 <template>
   <div class="chat-surface" :class="{ 'composer-only': composerOnly, 'inline-reply': inlineReply, 'inline-flow': inlineScrolling }">
-    <div ref="scrolling" class="chat-scroll" :tabindex="inlineScrolling ? 0 : undefined" :aria-label="inlineScrolling ? 'Chat messages' : undefined" @scroll="inlineScrolling && trackScroll()">
+    <div ref="scrolling" class="chat-scroll" :tabindex="inlineScrolling ? 0 : undefined" :aria-label="inlineScrolling ? 'Chat messages' : undefined" @scroll="inlineScrolling && trackScroll($event)">
       <div v-if="!composerOnly" ref="transcript" class="transcript" :tabindex="inlineScrolling ? undefined : 0" :aria-label="inlineScrolling ? undefined : 'Chat messages'" @scroll="trackScroll">
         <div ref="transcriptContent" class="conversation-width">
           <button v-if="state.hasOlder" class="older-button" :disabled="state.olderLoading || state.connection !== 'ready'" @click="loadOlder">{{ state.olderLoading ? 'Loading…' : '↑ Load older messages' }}</button>

@@ -242,6 +242,10 @@ try {
           if (rootHandoffGate?.authEntered) { rootHandoffGate.settingsEntered = true; await rootHandoffGate.settings }
         }
         else if (call.method === 'config.get') result = { value: 'high' }
+        else if (call.method === 'cli.exec') {
+          assert.deepEqual(call.params, { argv: ['usage', '--provider', 'fixture', '--json', '--profile=work'], profile: 'work', timeout: 20 })
+          result = { blocked: false, code: 0, output: JSON.stringify({ plan: 'Fictional subscription', windows: [{ label: 'Weekly', used_percent: 30 }], details: [] }) }
+        }
         else if (call.method === 'config.set') {
           if (call.params.key === 'model') {
             if (rootHandoffGate?.authEntered) { rootHandoffGate.modelEntered = true; await rootHandoffGate.model }
@@ -487,11 +491,14 @@ try {
     console.log(`Auto-thread passed: ${resolve(output, 'auto-thread.json')}`)
   }
   async function navigate(page, destination) { await page.locator('.workspace-switcher:visible').first().selectOption(destination) }
-  if (!process.env.AGORA_AUTO_THREAD_ONLY && !process.env.AGORA_ROOT_HANDOFF_ONLY && !process.env.AGORA_PDF_UPLOADS_ONLY) {
+  if (!process.env.AGORA_AUTO_THREAD_ONLY && !process.env.AGORA_ROOT_HANDOFF_ONLY && !process.env.AGORA_PDF_UPLOADS_ONLY && !process.env.AGORA_STEADY_READING_ONLY) {
     const { checkAgentSearch } = await import('./agent-search-evidence.mjs')
     await checkAgentSearch({ browser, fixture, origin, output, errors, calls, rows, references })
   }
-  if (process.env.AGORA_PDF_UPLOADS_ONLY === '1') {
+  if (process.env.AGORA_STEADY_READING_ONLY === '1') {
+    const { checkSteadyReading } = await import('./steady-reading-evidence.mjs')
+    await checkSteadyReading({ browser, fixture, origin, output, errors, calls, rows, event, finish })
+  } else if (process.env.AGORA_PDF_UPLOADS_ONLY === '1') {
     const { checkPdfUploads } = await import('./pdf-upload-evidence.mjs')
     await checkPdfUploads({ browser, fixture, origin, output, errors, calls, rows, finish })
   } else if (process.env.AGORA_AUTO_THREAD_ONLY === '1') {
@@ -513,8 +520,9 @@ try {
   await page.goto(`${origin}/`)
   await page.locator('#agent-root').waitFor({ state: 'visible' })
   assert.equal(await page.locator('.agent-ask').count(), 3, 'Fresh authenticated launch defaults to Agent')
-  await navigate(page, 'account')
-  assert.equal(await page.getByRole('checkbox', { name: 'Agent view', exact: true }).count(), 0, 'Account no longer exposes the Agent opt-in checkbox')
+  await page.getByRole('button', { name: 'Usage', exact: true }).click()
+  assert.equal(await page.getByRole('checkbox', { name: 'Agent view', exact: true }).count(), 0, 'Usage does not expose the retired Agent opt-in checkbox')
+  await page.getByRole('button', { name: 'Close usage', exact: true }).click()
   assert.equal(await page.getByRole('heading', { name: 'Experimental', exact: true }).count(), 0, 'Removed Experimental section stays absent')
   const legacy = await browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: `agora.agent-view:${scope}`, value: 'false' }, { name: `agora.last-chat:${JSON.stringify(['https://fixture.invalid/hermes', 'work', principal])}`, value: JSON.stringify({ id: 'classic', profile: 'work' }) }] }] } })
   await fixture(legacy)

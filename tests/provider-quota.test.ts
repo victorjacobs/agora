@@ -8,10 +8,10 @@ let cleanup = () => {}
 afterEach(() => { cleanup(); document.body.innerHTML = '' })
 const providers = [{ slug: 'openai-codex', name: 'Codex', models: ['gpt'] }, { slug: 'anthropic', name: 'Claude', models: ['claude'] }]
 const snapshot: Quota = { windows: [{ label: 'Weekly', remaining: 70 }], details: [], plan: 'Plus' }
-function mount(load: (provider: string, profile?: string) => Promise<Quota>, choices = providers) {
+function mount(load: (provider: string, profile?: string) => Promise<Quota>, choices = providers, embedded = false) {
   const host = document.createElement('div')
   document.body.append(host)
-  const app = createApp(ProviderQuota, { providers: choices, currentProvider: 'openai-codex', profile: 'work', connected: true, load })
+  const app = createApp(ProviderQuota, { providers: choices, currentProvider: 'openai-codex', profile: 'work', connected: true, load, embedded })
   app.mount(host)
   cleanup = () => app.unmount()
   return host
@@ -23,6 +23,13 @@ async function select(host: HTMLElement, value: string) {
 }
 
 describe('quota picker', () => {
+  it('loads embedded usage immediately without an extra disclosure', async () => {
+    const load = vi.fn().mockResolvedValue(snapshot)
+    const host = mount(load, providers, true)
+    await vi.waitFor(() => expect(host.textContent).toContain('70% left'))
+    expect(host.querySelector('.quota-toggle')).toBeNull()
+    expect(load).toHaveBeenCalledExactlyOnceWith('openai-codex', 'work')
+  })
   it('loads only on demand and lets the user query multiple providers independently', async () => {
     const load = vi.fn().mockResolvedValue(snapshot)
     const host = mount(load)

@@ -67,10 +67,9 @@ select.workspace-switcher { appearance: none; width: 100%; min-width: 0; font: 2
 .agent-thread .request-card { background: transparent; border-width: 1px 0; border-radius: 0; padding: 16px 0; margin-left: 48px; }
 
 .drawer-destinations { flex-shrink: 0; margin-bottom: 12px; }
-.drawer-destinations button, .drawer-account-link { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid transparent; background: transparent; text-align: left; }
-.drawer-destinations svg, .drawer-account-link svg { width: 18px; height: 18px; flex-shrink: 0; }
-.drawer-destinations .active, .drawer-account-link.active { background: var(--selected); color: var(--link); }
-.drawer-footer { flex-shrink: 0; border-top: 1px solid var(--border); margin-top: 12px; padding-top: 8px; }
+.drawer-destinations button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid transparent; background: transparent; text-align: left; }
+.drawer-destinations svg { width: 18px; height: 18px; flex-shrink: 0; }
+.drawer-destinations .active { background: var(--selected); color: var(--link); }
 
 
 .navigation-sheet .mobile-close { display: block; }
@@ -95,7 +94,7 @@ select.workspace-switcher { appearance: none; width: 100%; min-width: 0; font: 2
   .conversation-header .text-button { padding: 6px; }
   .action-menu-trigger { flex-basis: 44px; width: 44px; height: 44px; }
   .action-menu button { min-height: 44px; }
-  .drawer-account-link { min-height: 44px; }
+
 
   .conversation-header:has(.thread-model) { flex-wrap: wrap; }
   .conversation-header:has(.thread-model) .conversation-heading { flex: 1 1 70px; }

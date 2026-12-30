@@ -24,13 +24,14 @@ function mount(inlineReply = false, mobile = false) {
   ] })
   const chat = new ChatClient(state), host = document.createElement('div')
   document.body.append(host)
-  const app = createApp(() => h(ChatSurface, { state, chat, mobile, inlineReply }))
+  const following: boolean[] = []
+  const app = createApp(() => h(ChatSurface, { state, chat, mobile, inlineReply, onFollowing: value => following.push(value) }))
   app.mount(host)
   const element = host.querySelector<HTMLElement>(inlineReply && !mobile ? '.chat-scroll' : '.transcript')!
   let height = 1000, client = 400
   Object.defineProperties(element, { scrollHeight: { get: () => height }, clientHeight: { get: () => client } })
   cleanup = () => { app.unmount(); chat.dispose() }
-  return { state, chat, host, element, height: (value: number) => height = value, client: (value: number) => client = value }
+  return { state, chat, host, element, following, height: (value: number) => height = value, client: (value: number) => client = value }
 }
 function resized() { observers.forEach(observer => observer.callback([], {} as ResizeObserver)) }
 
@@ -50,7 +51,32 @@ it('does not snap a typing reader to the bottom when an unchanged background ros
   expect(input.value).toBe('An unsent draft')
   view.state.messages.at(-1)!.text += ' A genuine streamed update.'
   await settle()
+  expect(view.element.scrollTop).toBe(540)
+})
+
+it.each([[false, false], [true, false], [true, true]])('holds the viewport through response growth, completion and one-shot Latest (inline=%s, mobile=%s)', async (inline, mobile) => {
+  const view = mount(inline, mobile)
+  await settle()
+  view.element.scrollTop = 600
+  view.element.dispatchEvent(new Event('scroll'))
+  view.state.running = true
+  view.height(1300)
+  view.state.messages.at(-1)!.text += '\n\nStreaming below the viewport.'
+  resized(); await settle()
+  expect(view.element.scrollTop).toBe(600)
+  expect(view.following.at(-1)).toBe(false)
+  view.state.running = false
+  view.height(1400)
+  resized(); await settle()
+  expect(view.element.scrollTop).toBe(600)
+  view.host.querySelector<HTMLButtonElement>('.jump-latest')!.click()
+  await settle()
+  view.element.scrollTop = 1000
+  view.element.dispatchEvent(new Event('scroll'))
+  view.height(1600)
+  resized(); await settle()
   expect(view.element.scrollTop).toBe(1000)
+  expect(view.host.querySelector('.jump-latest')).not.toBeNull()
 })
 
 it('does not snap an inline thread to the bottom when typing does not change composer height', async () => {

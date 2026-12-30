@@ -76,21 +76,26 @@ desktop packaging is deferred.
   one prominent sign-in action; connection errors remain visible there.
 
 - Responsive layout, keyboard-accessible controls, visible focus, and sensible
-  scrolling that does not drag a reader away from older messages.
+  scrolling that preserves the current reading location as Hermes starts, streams
+  and completes a reply, even when initially at the bottom. Latest messages is a
+  one-shot jump, not an automatic-follow toggle. Opening a chat still loads its latest history.
   On mobile, one native full-height left drawer replaces all bottom tabs and
   More. Top-level headers use one hamburger and a static title, never a workspace
   dropdown. Agent inbox search stays in the drawer and ⌘K / Ctrl+K; the always-visible
-  root composer needs no duplicate New ask button. Thread headers use only Back
-  to Agent, title/model and contextual overflow, with no hamburger or duplicate
+  root composer needs no duplicate New ask button. Thread headers use Back
+  to Agent, title/model, Usage and contextual overflow, with no hamburger or duplicate
   navigation actions. Back returns to the inbox's drawer button; the existing
   edge swipe still opens the same drawer from threads. Agent comes first
   when available, followed by Projects, Results and Jobs. New project starts a native conversation;
   Projects navigation retains the current one. Search/history/pins and activity indicators
-  retain access to existing chats. Its footer contains only Account, not identity
-  or sign out. Workspace-specific result jobs (including All results) and
+  retain access to existing chats. There is no Account destination or drawer footer.
+  Workspace-specific result jobs (including All results) and
   scheduled jobs use the same drawer, not duplicate selectors in the main body.
   Selection, Escape and backdrop close it idempotently and restore focus.
-  Account contains identity, deliberate sign out and collapsed on-demand quota.
+  A small header Usage gauge opens identity, deliberate sign out and on-demand quota
+  in an anchored popover, without navigating or changing drafts. Quota loads only
+  when opened, in the active profile; Escape/outside closes it and scope changes
+  discard pending results. Legacy Account URLs normalize without creating a chat.
   There is no Settings destination or browser/background reply notification system.
   Post desktop uses one left heading switcher, no hamburger or
   duplicate footer navigation; Projects, Results and Jobs retain their

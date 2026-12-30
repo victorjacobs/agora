@@ -522,9 +522,9 @@ export class ChatClient {
     if (!provider?.models.includes(choice.model) || provider.authenticated === false || provider.unavailable_models?.includes(choice.model)) return
     if (confirmed && (!this.state.modelConfirmation || this.state.modelConfirmation.model !== choice.model || this.state.modelConfirmation.provider !== choice.provider)) return
     if (this.state.settingsPending || this.settingsMutation) return
-    this.onModelRequested({ ...choice })
     const generation = await this.ensureSettingsSession()
     if (!this.settingsSelectionCurrent(generation)) return
+    this.onModelRequested({ ...choice })
     this.state.settingsPending = true
     this.state.settingsError = ''
     this.state.settingsNotice = ''

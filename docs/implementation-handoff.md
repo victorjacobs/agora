@@ -14,6 +14,41 @@ See [Post and Projects](post-projects.md) for precise persistence boundaries,
 ordinary-chat reuse, read acknowledgements and the fictional actual-app evidence
 command. Live Hermes/OIDC and physical-device acceptance remain unverified.
 
+## Steady reading and usage
+
+Shared Project and Agent-thread transcripts stop automatic following when a reply
+starts. Streaming text, activity, late layout growth and completion retain the
+reader's visible content. The hold survives completion and explicit Latest jumps;
+Latest moves once rather than latching back to streaming. Opening another chat
+still positions its initial history at the end. Queued positioning yields to newer
+scroll events, and read acknowledgements use actual latest-message visibility,
+not the old 100px follow threshold.
+
+`UsagePopover` is available in desktop and mobile headers, including Agent's
+desktop inbox heading. It reuses `ProviderQuota` in embedded mode: one click loads
+the existing read-only usage RPC without a second disclosure or eager polling.
+It closes on Escape/outside/navigation/scope replacement, restores opener focus
+on explicit dismissal, and guards late quota responses through child disposal.
+Identity and deliberate sign out remain available there; duplicate logout clicks
+are gated, and failures stay visible without invalidating the active chat. Account
+is removed from routes/navigation/rendering/styles; legacy URLs normalize before
+controller startup without creating a conversation.
+
+Run the actual-Vue fixture checks with `AGORA_STEADY_READING_ONLY=1
+AGORA_BROWSER_PATH=/path/to/chromium node scripts/agent-view-smoke.mjs`. The helper
+checks stable retained content coordinates across Project/Agent desktop/mobile
+scroll owners, including older reading and one-shot Latest, plus usage laziness,
+popup bounds, dismissal, focus and draft preservation. Native anchoring may adjust
+scrollTop while preserving content Y. Evidence is fictional Chromium emulation,
+not live Hermes or physical-iOS acceptance.
+
+Model-change intent is now announced to Agent only after the runtime is ready
+and owned. A refused busy-runtime pick must not invalidate an otherwise verified
+model or claim an unconfirmed change when no RPC was sent. A terminal quota-failure
+fixture permits an explicit switch to another provider without replaying the ask.
+This does not establish the cause of the user's exact live subscription error;
+generic error events are not assumed terminal and their running state is retained.
+
 ## Assistant turn activity
 
 `ConversationTurn` keeps meaningful prose and generated images in transcript order,
@@ -260,7 +295,7 @@ At widths up to 760px, the existing `navigationSheet` native dialog and deferred
 Teleport now host one full-height sidebar on every workspace. Bottom tabs, More
 and body selectors are removed. The same reactive chat list/search/pins/activity
 and workspace catalogs remain in `App.vue`; Results and Cron
-retain their original controllers. Account retains lazy quota and sign out. Chat creation, workspace
+retain their original controllers. The header Usage popover retains lazy quota and sign out. Chat creation, workspace
 and catalog selections close idempotently before asynchronous work; Escape,
 backdrop, auth/profile/endpoint and breakpoint changes reuse the existing cleanup.
 Mobile top-level headers now use one hamburger and static title, with workspace

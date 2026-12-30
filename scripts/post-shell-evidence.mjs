@@ -176,7 +176,7 @@ export async function checkPostProjects({ browser, fixture, origin, output, erro
       assert.equal(await page.locator('.agent-feed').evaluate(node => node.scrollTop), feedScroll, 'Back retains inbox scroll')
       await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
       await drawer.getByRole('button', { name: 'Projects', exact: true }).click()
-      for (const [destination, title] of [['Results', 'Results'], ['Jobs', 'Jobs'], ['Account', 'Account'], ['Projects', 'Release notes']]) {
+      for (const [destination, title] of [['Results', 'Results'], ['Jobs', 'Jobs'], ['Projects', 'Release notes']]) {
         await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
         await drawer.getByRole('button', { name: destination, exact: true }).click()
         await drawer.waitFor({ state: 'hidden' })

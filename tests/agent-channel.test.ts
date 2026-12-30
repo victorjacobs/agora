@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { AgentChannel, agentChannelState, agentReplyCount } from '../src/hermes/agent-channel'
 import { ChatClient, initialState } from '../src/hermes/chat'
 import { HermesApi } from '../src/hermes/api'
+import { Gateway } from '../src/hermes/gateway'
 import { deferred } from './helpers/deferred'
 
 const scope = JSON.stringify(['https://hermes.test', 'alice', 'work'])
@@ -702,6 +703,51 @@ it('keeps an applied unsaved choice authoritative over stale metadata refreshes'
   expect(state.modelPreference).toEqual(choice)
   expect(state.modelReady).toBe(true)
 })
+it('does not invalidate Agent model readiness for a pick refused while its runtime is busy', async () => {
+  const state = agentChannelState(), api = new HermesApi(), gateway = new Gateway()
+  const child = initialState()
+  const providers = [
+    { slug: 'openai-codex', name: 'Codex', models: ['codex-model'] },
+    { slug: 'configured', name: 'Configured', models: ['other-model'] },
+  ]
+  Object.assign(child, { connection: 'ready', endpoint: 'https://hermes.test', principal: 'alice', profile: 'work', launchProfile: 'work', runtime: 'runtime', selected: 'prepared', model: 'codex-model', provider: 'openai-codex', modelProviders: providers })
+  vi.spyOn(api, 'request').mockImplementation(async (_path, options) => {
+    const body = options?.body && JSON.parse(String(options.body))
+    return body?.action === 'model'
+      ? { scope, principal: 'alice', profile: 'work', modelPreference: { model: body.model, provider: body.provider } }
+      : snapshot([], { modelPreference: null })
+  })
+  vi.spyOn(gateway, 'request').mockImplementation(async (method, params) => {
+    if (method === 'config.set') return { value: params?.value, scope: 'session' }
+    if (method === 'model.options') return { model: 'codex-model', provider: 'openai-codex', providers }
+    if (method === 'config.get') return { value: 'medium' }
+    throw new Error(`Unexpected RPC: ${method}`)
+  })
+  const client = new ChatClient(child, api, gateway, { origin: 'https://hermes.test', selected: () => '', select: () => {} })
+  vi.spyOn(client, 'start').mockResolvedValue()
+  const channel = new AgentChannel(state, api, () => client)
+  channels.push(channel)
+  channel.scope('https://hermes.test', 'alice', 'work')
+  await channel.enable()
+  gateway.onEvent?.({ type: 'session.info', session_id: 'runtime', payload: { running: true } })
+  gateway.onEvent?.({ type: 'error', session_id: 'runtime', payload: { message: 'Provider limit reached while work is still settling' } })
+  const choice = { model: 'other-model', provider: 'configured' }
+  await client.chooseModel(choice)
+  expect(child.running).toBe(true)
+  expect(gateway.request).not.toHaveBeenCalledWith('config.set', expect.anything(), expect.anything())
+  expect(state.modelReady).toBe(true)
+  expect(state.modelError).toBe('')
+  gateway.onEvent?.({ type: 'session.info', session_id: 'runtime', payload: { running: false } })
+  await client.chooseModel(choice)
+  await vi.waitFor(() => expect(state.modelError).toBe(''))
+  expect(state.modelReady).toBe(true)
+  expect(state.modelPreference).toEqual(choice)
+  expect(child.model).toBe(choice.model)
+  expect(gateway.request).toHaveBeenCalledWith('config.set', { key: 'model', value: 'other-model --provider configured --session', session_id: 'runtime', profile: 'work', scope: 'session', confirm_expensive_model: false }, 300_000)
+  expect(vi.mocked(gateway.request).mock.calls.filter(([method]) => method === 'config.set')).toHaveLength(1)
+  expect(vi.mocked(gateway.request).mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+})
+
 it('does not silently unblock a failed explicit first model choice on retry', async () => {
   const { state, channel, api } = fixture()
   vi.mocked(api.request).mockResolvedValue(snapshot([], { modelPreference: null }))

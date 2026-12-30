@@ -125,7 +125,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('session'), null)
   await page.getByRole('button', { name: 'Fictional chat a', exact: true }).click()
   await selected('a'); await ready()
-  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('account')
+  await page.getByRole('button', { name: 'Usage', exact: true }).click()
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await page.getByRole('link', { name: 'Sign in with Hermes', exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('agora.last-chat:'))), [])

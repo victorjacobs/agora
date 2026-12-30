@@ -17,7 +17,7 @@ function select(event: Event) {
   <span class="workspace-control">
   <select class="workspace-switcher" aria-label="Workspace" :aria-describedby="unread ? unreadId : undefined" :value="value" @change="select">
     <option v-if="agent" value="agent">Agent</option>
-    <option value="chat">Projects</option><option value="results">Results</option><option value="cron">Jobs</option><option value="account">Account</option>
+    <option value="chat">Projects</option><option value="results">Results</option><option value="cron">Jobs</option>
   </select>
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
   <span v-if="unread" class="unread-reply workspace-unread" aria-hidden="true"></span><span v-if="unread" :id="unreadId" class="sr-only">Unread Agent replies</span>

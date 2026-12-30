@@ -15,7 +15,7 @@ import ConversationIndicators from './ConversationIndicators.vue'
 import { conversationKey, usePinnedConversations } from './pinned-conversations'
 import { groupSessions } from './session-groups'
 import ConversationSwitcher from './ConversationSwitcher.vue'
-import ProviderQuota from './ProviderQuota.vue'
+import UsagePopover from './UsagePopover.vue'
 import CronView from './CronView.vue'
 import ResultsView from './ResultsView.vue'
 import type { CronJob } from './hermes/cron'
@@ -26,7 +26,11 @@ import { createDrawerGesture, edgeOpeningAllowed, edgeStartCancellationRequired 
 const state = reactive(initialState())
 const chat = new ChatClient(state)
 const signOutError = ref('')
+const signingOut = ref(false)
 async function signOut() {
+  if (signingOut.value) return
+  signingOut.value = true
+  signOutError.value = ''
   closeSidebar()
   try {
     const response = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
@@ -36,11 +40,12 @@ async function signOut() {
     agentChannel.dispose(); chat.dispose()
     window.location.assign('/')
   } catch { signOutError.value = 'Could not sign out. Check your connection and try again.' }
+  finally { signingOut.value = false }
 }
 const sidebarOpen = ref(false)
 function workspaceURL() {
   const url = new URL(window.location.href)
-  if (url.searchParams.get('view') === 'memory') {
+  if (['memory', 'account', 'settings'].includes(url.searchParams.get('view') || '')) {
     url.searchParams.set('view', url.searchParams.has('session') ? 'chat' : 'agent')
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
   }
@@ -48,7 +53,7 @@ function workspaceURL() {
 }
 function isAgentURL(url: URL) { return url.searchParams.get('view') === 'agent' || url.searchParams.get('view') !== 'chat' && !url.searchParams.has('session') }
 // `chat` remains the native deep-link/recovery route, not a second destination.
-const view = ref<'agent' | 'chat' | 'results' | 'cron' | 'account'>(isAgentURL(workspaceURL()) ? 'agent' : 'chat')
+const view = ref<'agent' | 'chat' | 'results' | 'cron'>(isAgentURL(workspaceURL()) ? 'agent' : 'chat')
 const workspace = reactive(workspaceMetadata())
 const localWorkspaces = new LocalWorkspaces(workspace)
 const metadataScope = computed(() => JSON.stringify(state.connection === 'expired' || state.connection === 'closed' ? ['', '', ''] : [state.endpoint, state.principal, state.launchProfile]))
@@ -56,12 +61,24 @@ watch(metadataScope, value => {
   const [endpoint, principal, profile] = JSON.parse(value)
   localWorkspaces.scope(endpoint || '', principal || '', profile || '')
 })
-function chooseWorkspace(value: string) { selectView(value as typeof view.value) }
+function chooseWorkspace(value: string) { if (['agent', 'chat', 'results', 'cron'].includes(value)) selectView(value as typeof view.value) }
 function reloadWorkspaceMetadata(event: StorageEvent) { if (event.key === null || event.key.startsWith('agora.workspaces:')) localWorkspaces.reload() }
 const agent = reactive(agentChannelState())
 const selectedThreadState = computed(() => {
   const thread = agent.threads.get(agent.selected)?.state
   return thread?.selected === agent.selected ? thread : undefined
+})
+const usageProps = computed(() => {
+  const active = view.value === 'agent' ? selectedThreadState.value || agent.root?.state || state : state
+  return {
+    providers: active.modelProviders.length ? active.modelProviders : state.modelProviders,
+    currentProvider: active.provider || state.provider,
+    profile: active.profile || state.launchProfile || state.profile,
+    connected: state.connection === 'ready', identity: state.identity,
+    scope: JSON.stringify([metadataScope.value, active.profile, view.value, state.selected, agent.selected]),
+    signOutError: signOutError.value, signingOut: signingOut.value,
+    load: (provider: string, profile?: string) => chat.providerQuota(provider, profile),
+  }
 })
 const agentUnread = computed(() => agent.entries.some(entry => entry.unread))
 provide('agentUnread', agentUnread)
@@ -425,9 +442,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
         <p v-if="searching && state.searchResults.length === 100" class="search-limit">Showing up to 100 matches. Refine your search for more.</p>
       </nav>
       </div>
-      <footer v-if="mobile" class="drawer-footer">
-        <button class="drawer-account-link" :class="{ active: view === 'account' }" :aria-current="view === 'account' ? 'page' : undefined" aria-label="Account" @click="selectView('account')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3Z"/></svg><span>Account</span></button>
-      </footer>
+
     </aside>
     </Teleport>
 
@@ -438,7 +453,8 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
         <button v-if="mobile && view === 'agent' && agent.selected" ref="menuButton" class="mobile-menu" aria-label="Back to Agent" @click="agentChannel.close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg></button>
         <div v-if="view === 'chat' || view === 'agent' && agent.selected" class="conversation-heading"><h1>{{ view === 'agent' ? 'Thread' : state.title === 'New chat' ? 'New project' : state.title }}</h1><ThreadModel v-if="mobile && view === 'agent' && agent.selected" :model="selectedThreadState?.model" :provider="selectedThreadState?.provider" /></div>
         <h1 v-if="mobile && view === 'agent' && !agent.selected">Agent</h1>
-        <h1 v-if="!['chat', 'agent'].includes(view)">{{ view === 'cron' ? 'Jobs' : view === 'results' ? 'Results' : 'Account' }}</h1>
+        <h1 v-if="!['chat', 'agent'].includes(view)">{{ view === 'cron' ? 'Jobs' : 'Results' }}</h1>
+        <UsagePopover :key="usageProps.scope" v-bind="usageProps" @signout="signOut" />
         <ActionMenu v-if="mobile && view === 'agent' && agent.selected" :key="agent.selected" label="Thread actions" :items="[
           { label: localWorkspaces.saved({ id: agent.selected, profile: state.launchProfile || '' }) ? 'Remove from For later' : 'Save for later', disabled: !workspace.available, action: () => localWorkspaces.bookmark({ id: agent.selected, profile: state.launchProfile || '' }) },
 
@@ -454,21 +470,12 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', trackDo
       <div v-if="state.error" class="banner warning" role="alert"><span>{{ state.error }}</span><button v-if="state.connection === 'failed'" @click="chat.connect()">Retry connection</button><button v-else class="text-button" aria-label="Dismiss error" @click="state.error = ''">×</button></div>
       <div v-if="state.uncertain" class="banner warning" role="alert"><div>The last send may have reached Hermes. Check the recovered chat before sending again. Your draft is retained.</div><button :disabled="state.connection !== 'ready'" @click="chat.acknowledgeUncertain()">I’ve checked; keep editing</button></div>
 
-      <section v-if="view === 'account'" class="account-view" aria-label="Account">
-        <div class="account-content">
-          <h2>Usage</h2>
-          <div class="account-card"><ProviderQuota :providers="state.modelProviders" :current-provider="state.provider" :profile="state.profile" :connected="state.connection === 'ready'" :load="(provider, profile) => chat.providerQuota(provider, profile)" /></div>
-          <h2>Account</h2>
-          <div class="account-card account-identity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3Z"/></svg><div><strong>{{ state.identity || 'Hermes connection' }}</strong><p>{{ state.identity ? 'Signed in through Hermes' : state.connection === 'ready' ? 'Connected to Hermes' : 'Reconnecting to Hermes' }}</p></div></div>
-          <button v-if="state.identity" class="account-card account-signout" @click="signOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v16h5M14 8l4 4-4 4M8 12h10" /></svg> Sign out</button>
-          <p v-if="signOutError" role="alert">{{ signOutError }}</p>
-        </div>
-      </section>
+
       <CronView ref="cronView" v-show="view === 'cron'" :active="view === 'cron'" :connected="state.connection === 'ready'" :profile="state.profile" :requested-job="requestedCronJob" @jobs="cronJobs = $event" />
       <ResultsView v-show="view === 'results'" :active="view === 'results'" :connected="state.connection === 'ready'" :profile="state.profile" :job-id="resultJob" @jobs="resultJobs = $event; if (resultJob && !$event.some(job => job.id === resultJob)) resultJob = ''" @manage="manageResult" />
 
       <p v-if="workspace.error" class="banner warning" role="status">{{ workspace.error }}</p>
-      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :metadata-available="workspace.available" :saved="id => localWorkspaces.saved({ id, profile: state.launchProfile || '' })" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @bookmark="localWorkspaces.bookmark({ id: $event, profile: state.launchProfile || '' })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false"><template #heading><WorkspaceHeading value="agent" :agent="agent.enabled" :search-open="switcherOpen" @select="chooseWorkspace" @search="openSwitcher" /></template></AgentView>
+      <AgentView v-if="agent.enabled" v-show="view === 'agent'" :channel="agentChannel" :state="agent" :mobile="mobile" :keyboard-visible="keyboardVisible" :active="view === 'agent'" :metadata-available="workspace.available" :saved="id => localWorkspaces.saved({ id, profile: state.launchProfile || '' })" :status="session => chat.sessionStatus({ ...session, profile: state.launchProfile })" @bookmark="localWorkspaces.bookmark({ id: $event, profile: state.launchProfile || '' })" @classic="selectSession" @focus="composerFocused = true" @blur="composerFocused = false"><template #heading><WorkspaceHeading value="agent" :agent="agent.enabled" :search-open="switcherOpen" @select="chooseWorkspace" @search="openSwitcher" /><UsagePopover v-if="!mobile && view === 'agent'" :key="usageProps.scope" v-bind="usageProps" @signout="signOut" /></template></AgentView>
       <ChatSurface v-show="view === 'chat'" :state="state" :chat="chat" :mobile="mobile" :keyboard-visible="keyboardVisible" :disabled="mutationPending" @following="ordinaryFollowing = $event" @focus="composerFocused = true" @blur="composerFocused = false" />
     </main>
 

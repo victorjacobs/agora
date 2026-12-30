@@ -9,8 +9,9 @@ const props = defineProps<{
   profile?: string
   connected: boolean
   load: (provider: string, profile?: string) => Promise<ProviderQuota>
+  embedded?: boolean
 }>()
-const expanded = ref(false)
+const expanded = ref(Boolean(props.embedded))
 const selected = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -41,14 +42,14 @@ async function refresh(force = false) {
     if (request === generation) error.value = quotaError(failure)
   } finally { if (request === generation) loading.value = false }
 }
-watch(() => [expanded.value, scope.value, props.connected], () => { void refresh() })
+watch(() => [expanded.value, scope.value, props.connected], () => { void refresh() }, { immediate: true })
 onBeforeUnmount(() => { generation++ })
 function resetTime(value: string) { return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }
 </script>
 
 <template>
   <section class="provider-quota" aria-label="Provider quota">
-    <button class="sidebar-action quota-toggle" :aria-expanded="expanded" aria-controls="quota-panel" @click="expanded = !expanded">
+    <button v-if="!embedded" class="sidebar-action quota-toggle" :aria-expanded="expanded" aria-controls="quota-panel" @click="expanded = !expanded">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 14a8 8 0 1 1 14 0M10 10l4-4M3 14h14" /><circle cx="10" cy="10" r="1.5" /></svg>
       <span><strong>Provider quota</strong><small>View balances and limits</small></span><span class="quota-chevron" aria-hidden="true">{{ expanded ? '⌄' : '›' }}</span>
     </button>

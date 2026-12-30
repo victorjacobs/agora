@@ -2,9 +2,9 @@
 
 Agora no longer sends desktop, browser, reply or background push notifications.
 It never requests notification permission or creates new push subscriptions or
-service-worker registrations. Settings is retired: Account is available in the
-desktop heading selector and mobile drawer footer, with identity, on-demand quota
-and a deliberate Sign out button. The drawer itself contains no identity/sign-out
+service-worker registrations. Settings and Account are retired: the header Usage
+popover contains identity, on-demand quota and a deliberate Sign out button.
+The drawer itself contains no identity/sign-out
 row. Composer model/reasoning controls are unrelated and remain available.
 
 ## Operator upgrade
@@ -42,9 +42,10 @@ No code registers it on a fresh install. Keep it through the retirement window;
 removing the URL immediately would strand installed old workers. Browser scheduling
 and physical iOS update/permission behavior remain outside synthetic acceptance.
 
-## Current interface captures
+## Historical Account captures
 
-Fictional data rendered by the actual Vue app, not live Hermes:
+Fictional data rendered by the actual Vue app, not live Hermes. These capture the
+retirement release before Account was replaced by the header Usage popover:
 
 ![Account on mobile](screenshots/account-mobile-dark.png)
 ![Account on desktop](screenshots/account-light.png)

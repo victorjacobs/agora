@@ -5,16 +5,17 @@ Agent remains home when its existing verified scope is available. The ivory/rust
 palette and warm dark palette use local DM Sans and DM Serif Display fonts; there
 are no external font requests. Desktop has an ask inbox and a thread, not a third
 navigation rail. A single compact heading selector on the left offers Agent,
-Projects, Results, Jobs and Account; desktop has no hamburger or duplicate footer
-navigation. Identity, deliberate sign out and lazy quota live only in Account. Mobile retains
+Projects, Results and Jobs; desktop has no hamburger or duplicate footer
+navigation. A small header Usage gauge opens identity, deliberate sign out and lazy
+quota in a popover. There is no Account screen. Mobile retains
 the navigation drawer. The right header has a title and one keyboard-accessible
-overflow menu, not a row of duplicate actions.
+overflow menu and the same Usage gauge, not a row of duplicate navigation actions.
 
 Mobile has one navigation drawer. Top-level headers show a hamburger and static
 title, without a workspace dropdown. Search lives in the drawer and
 ⌘K / Ctrl+K; the inbox's root composer makes a New ask header button redundant
 on both desktop and mobile. Projects retains New project.
-Threads show only Back to Agent, title/model and contextual overflow (For later
+Threads show Back to Agent, title/model, Usage and contextual overflow (For later
 and Open chat), not a hamburger or duplicate Close thread. Back preserves inbox
 scroll/drafts and exposes its drawer button; the existing edge swipe still opens
 that same drawer from a thread. Unread markers remain in the drawer and on the

@@ -15,6 +15,8 @@ sign-in. Agora provides the chat interface.
 > Laptop mode works with unmodified Hermes.
 
 - Streamed replies, Markdown in user messages and replies, code, and inline generated images.
+  Replies append without moving the reading position, including when you were at
+  the bottom. **Latest messages** jumps once; it does not resume automatic streaming scroll.
   Fenced and indented code blocks have **Copy code** buttons with brief confirmation;
   if clipboard access fails, Agora selects the code and offers manual-copy instructions.
   Messages sent through another client appear in the open chat when its turn starts.
@@ -131,13 +133,13 @@ sign-in. Agora provides the chat interface.
   later bookmarks are browser/device-local references. See [boundaries](docs/post-projects.md).
   Mobile workspace headers have one hamburger and a static title; all workspace
   switching and project search live in the single drawer (⌘K / Ctrl+K also searches).
-  Agent threads show only Back to Agent, title/model and contextual actions—no
+  Agent threads show Back to Agent, title/model, Usage and contextual actions—no
   hamburger or duplicate navigation in overflow. Return to the inbox to open the
   drawer by button; the existing edge swipe still opens that same drawer.
   Agent comes first when available, followed by Projects, Results and Jobs.
   New project starts a native conversation; existing projects remain in search/history/pins
-  with their activity indicators. A compact Account destination sits in the footer;
-  identity, on-demand quota and deliberate sign out appear only inside Account.
+  with their activity indicators. There is no Account screen or drawer footer;
+  identity, on-demand quota and deliberate sign out are in the header **Usage** popover.
   Results jobs and scheduled jobs are selected in the same
   sidebar, with no bottom tabs or More sheet. An **experimental** exact-left-edge
   swipe also opens it (on iOS, only in the installed PWA); physical iPhone testing
@@ -145,8 +147,9 @@ sign-in. Agora provides the chat interface.
   Desktop uses a single left heading switcher, search and new, without an extra rail,
   hamburger or duplicate footer navigation. The Agent inbox stays left with the
   same width even without selection or asks; its right pane quietly says Select
-  a thread. Projects, Results and Jobs retain their workspace sidebars. Account
-  retains identity, sign out and on-demand quota; there is no Settings destination.
+  a thread. Projects, Results and Jobs retain their workspace sidebars. The small
+  header gauge opens usage and sign out without leaving the current workspace;
+  neither Account nor Settings is a navigation destination.
   The composer fits the keyboard viewport without reserving tab space.
 
 Post acceptance captures are generated from the real Vue app using fictional
@@ -500,7 +503,7 @@ Generated images load through Hermes's authenticated media routes. Remote-image
 previews depend on Hermes's CDN allowlist. Background-task visibility depends on
 the gateway's supported events and session-scoped roster.
 
-Provider quota is available in Account. Choose a provider to see its
+Provider quota is available through the header gauge labelled **Usage**. Choose a provider to see its
 remaining limits, reset times, or credit balance. Agora queries Hermes’s read-only
 `hermes usage --provider … --json` command through the gateway; credentials stay
 on Hermes. Providers without a quota endpoint, or older Hermes versions without
